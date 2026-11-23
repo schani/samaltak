@@ -1780,7 +1780,8 @@ send: sel to: rcv class: cls argc: argc kind: kind pc: pc act: a rcvSlot: r
 !
 sendResolved: m selector: sel to: rcv class: cls argc: argc kind: kind pc: pc act: a rcvSlot: r
 	| p |
-	self noteDependency: sel.
+	"a dependency that cannot be recorded: no code"
+	(self noteDependency: sel) ifFalse: [self bail].
 	self write: (self var: a slot: r) value: rcv.
 	(kind = 0 and: [(p := self performedAt: r + 1 act: a argc: argc - 1 class: cls method: m) ~= 0]) ifTrue: [
 		^self sendPerformed: p to: rcv class: cls argc: argc - 1 pc: pc act: a rcvSlot: r].
@@ -2284,12 +2285,8 @@ isBehavior: o
 !
 noteConstant: v
 	"The code may fold v's class or fields: becomeForward: of v must invalidate it, so v goes into its pool (as a dependency) even if no instruction keeps it; code that cannot record it is not made."
-	| found |
 	((self isPtr: v) and: [(memory forwardsEagerly: v) not]) ifFalse: [^self].
-	self noteDependency: v.
-	found := false.
-	0 to: obDepCount - 1 do: [:i | (obDeps at: i) = v ifTrue: [found := true]].
-	found ifFalse: [self bail]
+	(self noteDependency: v) ifFalse: [self bail]
 !
 noteDependency: sel
 	"The code depends on what sel finds (inlined or speculated): a method change for sel invalidates it."
