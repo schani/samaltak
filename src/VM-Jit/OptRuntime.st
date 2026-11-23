@@ -1316,10 +1316,6 @@ invalidate: h ifPoolHas: o
 	0 to: h poolCount asInt64 - 1 do: [:k | (pool at: k) = o ifTrue: [found := true]].
 	found ifTrue: [self invalidate: h]
 !
-invalidateUnit: h
-	<function>
-	self invalidate: h
-!
 invalidateAll
 	<function>
 	self bgInvalidate.
