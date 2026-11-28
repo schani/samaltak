@@ -47,6 +47,7 @@ static void ffi_big_integer_quo(const uint64_t *a, int64_t an, const uint64_t *b
 static void ffi_big_integer_rem(const uint64_t *a, int64_t an, const uint64_t *b, int64_t bn, big_integer_native_result *out);
 static void ffi_big_integer_sub(const uint64_t *a, int64_t an, const uint64_t *b, int64_t bn, big_integer_native_result *out);
 static int64_t ffi_test_non_negative_i64(int64_t value);
+static void follow_elements(oop args, int32_t n);
 static void invalidate_bindings(void);
 static uint64_t invocation_entry(oop owner, int32_t *arity);
 static void invoke_bound_array(oop args);
@@ -1078,6 +1079,36 @@ void fill_bound_site(ffi_bound_site *site, oop owner, oop expected, oop selector
     describe_bound_owner(owner, n, site);
 }
 
+/* FFIPrimitives>>followElements:count: */
+static void follow_elements(oop args, int32_t n)
+{
+    int32_t i;
+    uint64_t r_element;
+    uint64_t v;
+    uint64_t r_follow;
+    uint64_t p;
+    uint64_t v_2;
+    for (i = 0; i <= n - 1; i++) {
+        v_2 = ({
+    v = *(uint64_t *)(args + 16 + 8 * i);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        v = ({
+    p = v;
+    while (((p & 7) == 0) && (((*(uint64_t *)p) & H_FORWARDED) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_element = v;
+    r_element; });
+        *(uint64_t *)(args + 16 + 8 * i) = v_2;
+        if (((v_2 & 7) == 0) && ((v_2 - young_lo < young_hi - young_lo) && ((!((uint64_t)(args - young_lo) < young_hi - young_lo)) && (((*(uint64_t *)args) & H_REMEMBERED) == 0)))) {
+            remember(args);
+        }
+    }
+}
+
 /* FFIPrimitives>>invalidateBindings */
 static void invalidate_bindings(void)
 {
@@ -1127,12 +1158,6 @@ static void invoke_bound_array(oop args)
     int32_t *arity;
     uint64_t entry;
     uint32_t n;
-    int32_t i;
-    uint64_t r_element;
-    uint64_t v;
-    uint64_t r_follow;
-    uint64_t p;
-    uint64_t v_2;
     memset(&local, 0, sizeof local);
     arity = &local;
     entry = invocation_entry(prim_base[0], arity);
@@ -1153,25 +1178,7 @@ static void invoke_bound_array(oop args)
         return;
     }
     if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
-        for (i = 0; i <= *arity - 1; i++) {
-            v_2 = ({
-    v = *(uint64_t *)(args + 16 + 8 * i);
-    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
-        v = ({
-    p = v;
-    while (((p & 7) == 0) && (((*(uint64_t *)p) & H_FORWARDED) != 0)) {
-        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
-    }
-    r_follow = p;
-    r_follow; });
-    }
-    r_element = v;
-    r_element; });
-            *(uint64_t *)(args + 16 + 8 * i) = v_2;
-            if (((v_2 & 7) == 0) && ((v_2 - young_lo < young_hi - young_lo) && ((!((uint64_t)(args - young_lo) < young_hi - young_lo)) && (((*(uint64_t *)args) & H_REMEMBERED) == 0)))) {
-                remember(args);
-            }
-        }
+        follow_elements(args, *arity);
     }
     call_bound(entry, (oop *)(args + 16));
 }

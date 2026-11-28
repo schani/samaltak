@@ -102,9 +102,14 @@ invokeBoundArray: args
 	entry = FFI_BOUND_REJECTED ifTrue: [^self answerBool: false].
 	(self isArray: args count: arity value asUInt32) ifFalse: [^self answerBool: false].
 	"the launcher rejects a forwarder (becomeForward:): its target instead"
-	(self unlikely: gc forwardersExist) ifTrue: [
-		0 to: arity value - 1 do: [:i | self storeRef: args at: i put: (self element: args at: i)]].
+	(self unlikely: gc forwardersExist) ifTrue: [self followElements: args count: arity value].
 	self callBound: entry args: (self slotsOf: args)
+!
+followElements: args count: n
+	"While forwarders exist (becomeForward:): args's first n elements their targets, in place."
+	<function>
+	<var: #args type: 'oop'>
+	0 to: n - 1 do: [:i | self storeRef: args at: i put: (self element: args at: i)]
 !
 callBound: entry args: args
 	"The launcher consumes args before entering native code. Result boxing may GC; args is never read again."
