@@ -103,6 +103,13 @@ bytecodesOf: m
 	(self unlikely: gc forwardersExist) ifTrue: [b := memory follow: b].
 	^b
 !
+element: o at: i
+	"Field i of an object o code got from a primitive's arguments (an Array, a Point...): followed if a forwarder (becomeForward:); a failing primitive's retry follows only its arguments themselves."
+	| v |
+	v := self loadRef: o at: i.
+	(self unlikely: gc forwardersExist) ifTrue: [v := memory follow: v].
+	^v
+!
 isForwarder: o
 	"o was forwarded by becomeForward: (outside a collection only forwarders have H_FORWARDED set)."
 	^(self isPtr: o) and: [((self header: o) bitAnd: H_FORWARDED) ~= 0]

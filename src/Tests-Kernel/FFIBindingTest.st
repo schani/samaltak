@@ -123,6 +123,22 @@ testCompareByteSlices
 	self assert: (compare tryInvoke3: left with: right with: 2) identicalTo: 0.
 	self assert: (compare tryInvoke3: left with: right with: 4) identicalTo: false
 !
+testForwardedArguments
+	"Arguments, and the bytes of a byte slice, that becomeForward: forwarded are passed as their targets."
+	| compare left right bytes holder |
+	compare := FFI bind: #(call 'libc' 'memcmp' (byteSlice byteSlice u64) i32).
+	left := {#[1 2 3] copy. 1. 3}.
+	right := {#[1 2 3] copy. 1. 3}.
+	holder := {left. right}.
+	left becomeForward: {#[1 2 3] copy. 1. 3}.
+	self assert: (compare invoke: {holder first. right. 3}) equals: 0.
+	self assert: (compare tryInvoke3: holder first with: right with: 3) identicalTo: 0.
+	bytes := #[1 2 4] copy.
+	right := {bytes. 1. 3}.
+	bytes becomeForward: #[1 2 3] copy.
+	self assert: (compare invoke: {holder first. right. 3}) equals: 0.
+	self assert: (compare tryInvoke3: holder first with: right with: 3) identicalTo: 0
+!
 testRejectInvalidByteSlices
 	| compare goodSlice |
 	compare := FFI bind: #(call 'libc' 'memcmp' (byteSlice byteSlice u64) i32).

@@ -50,7 +50,7 @@ primFFIPrepare
 	stateless := ffiStubs canPublishCode not.
 	result := self local: 'int32_t'.
 	untryable := self local: 'bool'.
-	entry := self prepareEntry: (self loadRef: owner at: 0) into: arity result: result untryable: untryable staticOnly: stateless.
+	entry := self prepareEntry: (self element: owner at: 0) into: arity result: result untryable: untryable staticOnly: stateless.
 	entry = 0 ifTrue: [^self fail].
 	stateless ifTrue: [^self answerBool: true].
 	self ensureBindingSession ifFalse: [^self fail].
@@ -83,6 +83,8 @@ primFFIBoundInvoke
 	entry = 0 ifTrue: [^self fail].
 	entry = FFI_BOUND_REJECTED ifTrue: [^self answerBool: false].
 	self argCount = arity value ifFalse: [^self answerBool: false].
+	"the launcher rejects a forwarder (becomeForward:): its target instead"
+	interpreter followArgs: arity value at: interpreter primStackBase.
 	self callBound: entry args: interpreter primStackBase + 1
 !
 primFFIBoundInvokeArray
@@ -99,6 +101,9 @@ invokeBoundArray: args
 	entry = 0 ifTrue: [^self fail].
 	entry = FFI_BOUND_REJECTED ifTrue: [^self answerBool: false].
 	(self isArray: args count: arity value asUInt32) ifFalse: [^self answerBool: false].
+	"the launcher rejects a forwarder (becomeForward:): its target instead"
+	(self unlikely: gc forwardersExist) ifTrue: [
+		0 to: arity value - 1 do: [:i | self storeRef: args at: i put: (self element: args at: i)]].
 	self callBound: entry args: (self slotsOf: args)
 !
 callBound: entry args: args
@@ -191,7 +196,7 @@ invocationEntry: owner into: arity
 	entry := self boundEntry: owner into: arity.
 	(entry ~= 0 or: [ffiStubs canPublishCode]) ifTrue: [^entry].
 	result := self local: 'int32_t'.
-	^self prepareEntry: (self loadRef: owner at: 0) into: arity result: result untryable: self null staticOnly: true
+	^self prepareEntry: (self element: owner at: 0) into: arity result: result untryable: self null staticOnly: true
 !
 canTryBoundOwner: owner
 	"Probe only: a prepared exec can replace the VM. Check the live owner before
@@ -315,10 +320,10 @@ prepareEntry: descriptor into: arity result: resultOut untryable: untryable stat
 	<returns: 'uint64_t'>
 	| library symbol libraryOop symbolOop libLen symLen tags tagOop count n slots resultOop result target id operation signature tag |
 	((self isArray: descriptor count: 4) and: [self isImmutable: descriptor]) ifFalse: [^0].
-	libraryOop := self loadRef: descriptor at: 0.
-	symbolOop := self loadRef: descriptor at: 1.
-	tagOop := self loadRef: descriptor at: 2.
-	resultOop := self loadRef: descriptor at: 3.
+	libraryOop := self element: descriptor at: 0.
+	symbolOop := self element: descriptor at: 1.
+	tagOop := self element: descriptor at: 2.
+	resultOop := self element: descriptor at: 3.
 	((self isPtr: libraryOop) and: [(self isPtr: symbolOop) and: [
 		(self isByteArray: tagOop) and: [self isInt: resultOop]]]) ifFalse: [^0].
 	((self isImmutable: libraryOop) and: [(self isImmutable: symbolOop) and: [
@@ -425,12 +430,12 @@ bindOrInvoke: invoke
 			0 to: n - 1 do: [:i |
 				tag := tags at: i.
 				tag = 8 ifTrue: [
-					(self borrow: (self loadRef: argArray at: i) into: words + slot length: words + (slot + 1)) ifFalse: [^self fail].
+					(self borrow: (self element: argArray at: i) into: words + slot length: words + (slot + 1)) ifFalse: [^self fail].
 					abiTags at: slot put: 5.
 					slot := slot + 1.
 					tag := 4]
 				ifFalse: [
-					(self marshal: (self loadRef: argArray at: i) tag: tag into: words + slot) ifFalse: [^self fail]].
+					(self marshal: (self element: argArray at: i) tag: tag into: words + slot) ifFalse: [^self fail]].
 				abiTags at: slot put: tag.
 				slot := slot + 1]].
 	"From the first borrow to the return of the call: no VM allocation, GC or reentry. Stubs contain only native targets and are cached by the compiler, never by the image."
@@ -557,11 +562,11 @@ marshalCompare: array into: words
 	<var: #words type: 'uint64_t *'>
 	<returns: 'bool'>
 	| count length |
-	(self marshal: (self loadRef: array at: 2) tag: 4 into: words + 2) ifFalse: [^false].
+	(self marshal: (self element: array at: 2) tag: 4 into: words + 2) ifFalse: [^false].
 	count := words at: 2.
 	length := self local: 'uint64_t'.
 	0 to: 1 do: [:i |
-		(self borrow: (self loadRef: array at: i) into: words + i length: length) ifFalse: [^false].
+		(self borrow: (self element: array at: i) into: words + i length: length) ifFalse: [^false].
 		count > length value ifTrue: [^false]].
 	^true
 !
@@ -573,10 +578,10 @@ borrow: slice into: out length: length
 	<returns: 'bool'>
 	| bytes offsetOop lengthOop start len size |
 	(self isArray: slice count: 3) ifFalse: [^false].
-	bytes := self loadRef: slice at: 0.
+	bytes := self element: slice at: 0.
 	(self isByteArray: bytes) ifFalse: [^false].
-	offsetOop := self loadRef: slice at: 1.
-	lengthOop := self loadRef: slice at: 2.
+	offsetOop := self element: slice at: 1.
+	lengthOop := self element: slice at: 2.
 	((self isInt: offsetOop) and: [self isInt: lengthOop]) ifFalse: [^false].
 	start := self intVal: offsetOop.
 	len := self intVal: lengthOop.

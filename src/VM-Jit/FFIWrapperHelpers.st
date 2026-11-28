@@ -109,13 +109,13 @@ checkedSlice: slice into: out length: length writable: writable
 	| bytes offsetOop lengthOop start len size fmt |
 	(slice = 0 or: [(self isPtr: slice) not]) ifTrue: [^false].
 	((self rawClass: slice) = memory clsArray and: [(self formatOf: slice) = F_VAR and: [(self numSlots: slice) = 3]]) ifFalse: [^false].
-	bytes := self loadRef: slice at: 0.
+	bytes := self element: slice at: 0.
 	(bytes = 0 or: [(self isPtr: bytes) not or: [(self rawClass: bytes) ~= memory clsBytearray]]) ifTrue: [^false].
 	(writable and: [self isImmutable: bytes]) ifTrue: [^false].
 	fmt := self formatOf: bytes.
 	(fmt < F_BYTES or: [fmt >= (F_BYTES + 8)]) ifTrue: [^false].
-	offsetOop := self loadRef: slice at: 1.
-	lengthOop := self loadRef: slice at: 2.
+	offsetOop := self element: slice at: 1.
+	lengthOop := self element: slice at: 2.
 	((self isInt: offsetOop) and: [self isInt: lengthOop]) ifFalse: [^false].
 	start := self intVal: offsetOop.
 	len := self intVal: lengthOop.
