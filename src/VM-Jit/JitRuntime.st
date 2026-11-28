@@ -1073,10 +1073,11 @@ rawTopOf: f
 	^optimizer rawTopOf: f
 !
 forwarded: o
-	"becomeForward: makes o a forwarder: machine code follows forwarders from now on; optimized code that embeds o may have folded its class and is invalidated."
+	"becomeForward: makes o a forwarder: machine code follows forwarders from now on; optimized code that embeds o may have folded its class and is invalidated, and so is a background job's result (built before, it may embed o)."
 	<function>
 	stateBlock forwarders: 1.
 	jitMode = JIT_OPT ifFalse: [^self].
+	optimizer bgInvalidate.
 	optimizer invalidateEmbedding: o
 !
 optFramesHold: o

@@ -58,6 +58,16 @@ collections
 	self check: (m workerTest: 4) is: 1.
 	^true
 !
+forwarding
+	"A lazy becomeForward: is no collection, but the job's IR may embed the object it forwards."
+	| m |
+	m := self queue: #addForForwarding:.
+	(Array with: 1) becomeForward: (Array with: 2).
+	self discard: m.
+	self check: (self addForForwarding: 40) is: 42.
+	self check: (m workerTest: 4) is: 1.
+	^true
+!
 invalidation
 	| m flushes |
 	m := self queue: #addForInvalidation:.
@@ -146,6 +156,9 @@ addForInstall: x
 	^x + 2
 !
 addForScavenge: x
+	^x + 2
+!
+addForForwarding: x
 	^x + 2
 !
 addForFull: x

@@ -2071,6 +2071,7 @@ void forwarded(oop o)
     if (!(jit_mode == JIT_OPT)) {
         return;
     }
+    bg_invalidate();
     invalidate_embedding(o);
 }
 
