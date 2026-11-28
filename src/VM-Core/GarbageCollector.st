@@ -643,6 +643,7 @@ stressEnd
 	"The roots refer to the copies, as after becomeForward:; machine code's constants too (becomeForward: invalidates optimized code holding the object instead)."
 	| c |
 	stressYoung + stressOld = 0 ifTrue: [^self].
+	self invalidateNativeWeakOwners.
 	self forEachRoot: (self functionPointer: #followRoot:).
 	interpreter nframes = 0 ifTrue: [
 		c := interpreter activeCtx.
@@ -670,6 +671,7 @@ forward: from to: to
 			oldForwarders := oldForwarders + 1.
 			((self isYoung: to) and: [(h bitAnd: H_REMEMBERED) = 0]) ifTrue: [self remember: from]].
 	jit forwarded: from.
+	self invalidateNativeWeakOwners.
 	becomeFrom := from.
 	becomeTo := to.
 	self forEachRoot: (self functionPointer: #becomeRoot:).

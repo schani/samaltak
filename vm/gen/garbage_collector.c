@@ -282,6 +282,7 @@ void forward(oop from, oop to)
         }
     }
     forwarded(from);
+    invalidate_native_weak_owners();
     become_from = from;
     become_to = to;
     for_each_root(become_root);
@@ -803,6 +804,7 @@ void scavenge(void)
     if (stress_young + stress_old == 0) {
         goto exit_stress_end;
     }
+    invalidate_native_weak_owners();
     for_each_root(follow_root);
     if (nframes == 0) {
         c = active_ctx;
