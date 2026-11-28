@@ -50,6 +50,24 @@ compileShader: source stage: stage size: sizeOut
 	self subclassResponsibility
 ! !
 
+!PlatformHost methodsFor: 'running'!
+run: entry
+	"Call entry (the interpreter)."
+	self subclassResponsibility
+!
+pumpEvents
+	"SDL_PumpEvents."
+	self subclassResponsibility
+!
+waitEvents: ms
+	"SDL_WaitEventTimeout without taking the event."
+	self subclassResponsibility
+!
+submitted
+	"A command buffer was submitted: the frame of the last presenting:width:height: is shown."
+	self subclassResponsibility
+! !
+
 !PlatformHost methodsFor: 'desktop windows'!
 openDesktopWindow: title width: w height: h flags: flags
 	"A window on the desktop (PF_WIN_DESKTOP): above the wallpaper, below every window, placed by moveDesktopWindow:x:y:, never taking the keyboard focus; NULL where the system has none (PlatformWindows then opens an ordinary window)."
@@ -183,6 +201,26 @@ compileShader: source stage: stage size: sizeOut
 	<export>
 	common setError: 'GLSL is compiled only on Linux (SDL_GPU on Vulkan); on Metal shaders are MSL'.
 	^self null
+! !
+
+!DarwinPlatformHost methodsFor: 'running'!
+run: entry
+	<export>
+	<var: #entry type: 'void (*)(void)'>
+	darwin run: entry
+!
+pumpEvents
+	<export>
+	darwin pumpEvents
+!
+waitEvents: ms
+	<export>
+	<var: #ms type: 'int32_t'>
+	darwin waitEvents: ms
+!
+submitted
+	<export>
+	darwin submitted
 ! !
 
 !DarwinPlatformHost methodsFor: 'desktop windows'!
@@ -450,6 +488,25 @@ environment
 	^self error: 'not simulated'
 ! !
 
+!LinuxPlatformHost methodsFor: 'running'!
+run: entry
+	<export>
+	<var: #entry type: 'void (*)(void)'>
+	entry call
+!
+pumpEvents
+	<export>
+	sdl pumpEvents
+!
+waitEvents: ms
+	<export>
+	<var: #ms type: 'int32_t'>
+	sdl waitEvent: self null timeout: ms
+!
+submitted
+	<export>
+! !
+
 !LinuxPlatformHost methodsFor: 'desktop windows'!
 openDesktopWindow: title width: w height: h flags: flags
 	<export>
@@ -657,6 +714,8 @@ static CGSize samaltak_resize_requested;
 static CGSize samaltak_resize_sent;
 static bool samaltak_resize_released;
 static Uint64 samaltak_resize_released_at;
+static void *samaltak_vm_sp;
+static void samaltak_live_pin(id event);
 static CGRect samaltak_frame_of(id object)
 {
 #if defined(__x86_64__)
@@ -814,7 +873,9 @@ static void samaltak_resize_hover(id event)
 static void samaltak_send_event(id receiver, SEL selector, id event)
 {
     unsigned long type = ((unsigned long (*)(id, SEL))objc_msgSend)(event, sel_registerName("type"));
-    if (samaltak_resize_event(event, type)) return;
+    if (samaltak_vm_sp) {
+        if (type == 1) samaltak_live_pin(event);
+    } else if (samaltak_resize_event(event, type)) return;
     if (type == 22) /* NSEventTypeScrollWheel: SDL''s Cocoa driver divides a precise device''s points by 10 */
         samaltak_wheel_scale = ((BOOL (*)(id, SEL))objc_msgSend)(event, sel_registerName("hasPreciseScrollingDeltas")) ? 10.0 : 0.0;
     if (type == 10 || type == 11) { /* NSEventTypeKeyDown / KeyUp */
@@ -1011,10 +1072,142 @@ static void samaltak_await_server(id window)
         ((BOOL (*)(id, SEL, id, id))objc_msgSend)(loop, sel_registerName("runMode:beforeDate:"), samaltak_string("kCFRunLoopDefaultMode"), past);
     }
 }
+/* The VM''s own stack. AppKit runs its loops (a live resize among them) on the main thread''s stack and calls back from them, so the VM runs on a second stack of the same thread and switches to the main thread''s stack to pump events and to wait. When AppKit resizes a window, the VM runs until it has shown a frame of the new size. */
+#define SAMALTAK_PUMP (-2)
+static void (*samaltak_entry)(void);
+static void *samaltak_main_sp;
+static bool samaltak_on_vm, samaltak_vm_done;
+static int samaltak_request_ms;
+static SDL_Window *samaltak_frame_sw, *samaltak_shown_sw;
+static int samaltak_frame_w, samaltak_frame_h, samaltak_shown_w, samaltak_shown_h;
+static IMP samaltak_listener_did_resize;
+#if defined(__aarch64__)
+#include <sys/mman.h>
+void samaltak_switch(void **from, void *to);
+__asm__(".text\n.private_extern _samaltak_switch\n.globl _samaltak_switch\n.p2align 2\n_samaltak_switch:\n"
+    "sub sp, sp, #160\n"
+    "stp x19, x20, [sp, #0]\nstp x21, x22, [sp, #16]\nstp x23, x24, [sp, #32]\nstp x25, x26, [sp, #48]\nstp x27, x28, [sp, #64]\nstp x29, x30, [sp, #80]\n"
+    "stp d8, d9, [sp, #96]\nstp d10, d11, [sp, #112]\nstp d12, d13, [sp, #128]\nstp d14, d15, [sp, #144]\n"
+    "mov x9, sp\nstr x9, [x0]\nmov sp, x1\n"
+    "ldp x19, x20, [sp, #0]\nldp x21, x22, [sp, #16]\nldp x23, x24, [sp, #32]\nldp x25, x26, [sp, #48]\nldp x27, x28, [sp, #64]\nldp x29, x30, [sp, #80]\n"
+    "ldp d8, d9, [sp, #96]\nldp d10, d11, [sp, #112]\nldp d12, d13, [sp, #128]\nldp d14, d15, [sp, #144]\n"
+    "add sp, sp, #160\nret\n");
+static void samaltak_to_vm(void)
+{
+    samaltak_on_vm = true;
+    samaltak_switch(&samaltak_main_sp, samaltak_vm_sp);
+}
+static void samaltak_to_main(int ms)
+{
+    samaltak_request_ms = ms;
+    samaltak_on_vm = false;
+    samaltak_switch(&samaltak_vm_sp, samaltak_main_sp);
+}
+static void samaltak_vm_start(void)
+{
+    samaltak_entry();
+    samaltak_vm_done = true;
+    samaltak_to_main(0);
+}
+static void samaltak_live(SDL_Window *sw)
+{
+    /* AppKit resized sw: the VM runs until it has shown a frame of the new size (50 ms at most) */
+    Uint64 end = SDL_GetTicksNS() + 50000000;
+    int w, h;
+    if (!!sw || !!SDL_GetWindowSize(sw, &w, &h)) return;
+    for (;;) {
+        samaltak_to_vm();
+        if (samaltak_vm_done || (samaltak_shown_sw == sw && samaltak_shown_w == w && samaltak_shown_h == h) || SDL_GetTicksNS() > end) return;
+        if (samaltak_request_ms !!= SAMALTAK_PUMP && samaltak_request_ms !!= 0) SDL_DelayNS(500000);
+    }
+}
+static void samaltak_did_resize(id listener, SEL selector, id note)
+{
+    ((void (*)(id, SEL, id))samaltak_listener_did_resize)(listener, selector, note);
+    if (!!samaltak_on_vm) samaltak_live(samaltak_sdl_window(((id (*)(id, SEL))objc_msgSend)(note, sel_registerName("object"))));
+}
+static bool samaltak_live_tick(void *unused, SDL_Event *e)
+{
+    /* SDL''s timer while AppKit resizes a window: the VM runs meanwhile, until it waits (8 ms at most) */
+    Uint64 end;
+    if (e->type !!= SDL_EVENT_WINDOW_EXPOSED || e->window.data1 !!= 1 || samaltak_on_vm || samaltak_vm_done) return true;
+    end = SDL_GetTicksNS() + 8000000;
+    do samaltak_to_vm(); while (!!samaltak_vm_done && samaltak_request_ms == SAMALTAK_PUMP && SDL_GetTicksNS() < end);
+    return true;
+}
+static void samaltak_run(void (*entry)(void))
+{
+    size_t size = (size_t)64 << 20;
+    Class listener = objc_getClass("SDL3Cocoa_WindowListener");
+    Method method = listener ? class_getInstanceMethod(listener, sel_registerName("windowDidResize:")) : NULL;
+    char *base = method ? mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0) : MAP_FAILED;
+    uint64_t *frame;
+    bool watching = false;
+    if (base == MAP_FAILED) {
+        entry();
+        return;
+    }
+    mprotect(base, 65536, PROT_NONE);
+    frame = (uint64_t *)(base + size - 160);
+    memset(frame, 0, 160);
+    frame[11] = (uint64_t)samaltak_vm_start; /* x30: the first switch returns into it */
+    samaltak_entry = entry;
+    samaltak_vm_sp = frame;
+    samaltak_listener_did_resize = method_setImplementation(method, (IMP)samaltak_did_resize);
+    for (;;) {
+        samaltak_to_vm();
+        if (samaltak_vm_done) return;
+        if (!!watching) watching = SDL_AddEventWatch(samaltak_live_tick, NULL);
+        if (samaltak_request_ms == SAMALTAK_PUMP) SDL_PumpEvents();
+        else SDL_WaitEventTimeout(NULL, samaltak_request_ms);
+    }
+}
+static void samaltak_pump(void)
+{
+    if (samaltak_on_vm) samaltak_to_main(SAMALTAK_PUMP);
+    else SDL_PumpEvents();
+}
+static void samaltak_wait(int ms)
+{
+    if (samaltak_on_vm) samaltak_to_main(ms);
+    else SDL_WaitEventTimeout(NULL, ms);
+}
+#else
+static void samaltak_run(void (*entry)(void))
+{
+    entry();
+}
+static void samaltak_pump(void)
+{
+    SDL_PumpEvents();
+}
+static void samaltak_wait(int ms)
+{
+    SDL_WaitEventTimeout(NULL, ms);
+}
+#endif
+static void samaltak_submitted(void)
+{
+    if (!!samaltak_frame_sw) return;
+    samaltak_shown_sw = samaltak_frame_sw;
+    samaltak_shown_w = samaltak_frame_w;
+    samaltak_shown_h = samaltak_frame_h;
+    samaltak_frame_sw = NULL;
+}
+static void samaltak_live_pin(id event)
+{
+    /* a press AppKit resizes the window with: until the VM shows a frame of the new size, the last one stays at the edges that do not move */
+    id window = ((id (*)(id, SEL))objc_msgSend)(event, sel_registerName("window"));
+    unsigned edges = window ? samaltak_resize_edges_at(window, samaltak_mouse_location()) : 0;
+    if (edges) samaltak_resize_pin(window, edges);
+}
 static void samaltak_presenting(SDL_Window *sw, int w, int h)
 {
     /* the image presents a frame of w × h points in the window being resized by its edges: the window takes that size, and the frame is presented once the window server has it, before its drawable is acquired (so that the drawable has the size) */
     CGSize size = CGSizeMake(w, h);
+    samaltak_frame_sw = sw;
+    samaltak_frame_w = w;
+    samaltak_frame_h = h;
     if (!!samaltak_resizing || sw !!= samaltak_resizing_sdl) return;
     if (!!CGSizeEqualToSize(samaltak_content_size(samaltak_resizing), size)) {
         samaltak_resize_apply(size);
@@ -1029,6 +1222,25 @@ static bool samaltak_sizes(SDL_Window *sw)
 #endif'
 ! !
 
+
+!DarwinPlatform methodsFor: 'running'!
+run: entry
+	"Call entry on a stack of its own; AppKit runs on the main thread's (see the C preamble)."
+	<c: 'void samaltak_run(void (*entry)(void))'>
+	^self error: 'not simulated'
+!
+pumpEvents
+	<c: 'void samaltak_pump(void)'>
+	^self error: 'not simulated'
+!
+waitEvents: ms
+	<c: 'void samaltak_wait(int ms)'>
+	^self error: 'not simulated'
+!
+submitted
+	<c: 'void samaltak_submitted(void)'>
+	^self error: 'not simulated'
+! !
 
 !DarwinPlatform methodsFor: 'paste'!
 installPaste

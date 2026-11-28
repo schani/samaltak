@@ -24,6 +24,12 @@ void platform_interface_poll(void)
 {
 }
 
+/* HeadlessPlatform>>run: */
+void platform_interface_run(void (*entry)(void))
+{
+    entry();
+}
+
 /* HeadlessPlatform>>shutdown */
 void platform_interface_shutdown(void)
 {

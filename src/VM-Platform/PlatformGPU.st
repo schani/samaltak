@@ -827,10 +827,12 @@ submit: cmd fence: wantFence ok: ok
 	common table: objs remove: cmd.
 	wantFence ifFalse: [
 		(sdlGpu submitCommandBuffer: cb) ifFalse: [^self sdlFail: 'SDL_SubmitGPUCommandBuffer'].
+		host submitted.
 		ok value: true.
 		^0].
 	f := sdlGpu submitCommandBufferAndAcquireFence: cb.
 	f isNull ifTrue: [^self sdlFail: 'SDL_SubmitGPUCommandBufferAndAcquireFence'].
+	host submitted.
 	h := self add: K_FENCE pointer: f device: dev.
 	self watch: h fence: f device: (self deviceOf: objs v + h) dev.
 	ok value: true.

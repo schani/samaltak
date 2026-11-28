@@ -8,6 +8,7 @@ char **argv;
 static bool headless;
 
 static bool jit_option(char **v, int32_t i, int n);
+static void run_interpreter(void);
 static _Noreturn void vm_main_usage(void);
 
 /* VMMain>>banner */
@@ -136,9 +137,15 @@ int main(int n, char **v)
     if (((ctx & 7) == 0) && ((!(ctx - young_lo < young_hi - young_lo)) && (((*(uint64_t *)ctx) & H_REMEMBERED) == 0))) {
         remember(ctx);
     }
-    interpret();
+    platform_interface_run(run_interpreter);
     shutdown_worker();
     return 0;
+}
+
+/* VMMain>>runInterpreter */
+static void run_interpreter(void)
+{
+    interpret();
 }
 
 /* VMMain>>usage */

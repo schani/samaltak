@@ -30,6 +30,11 @@ shutdown
 	"At quit."
 	self subclassResponsibility
 !
+run: entry
+	"Call entry (the interpreter); a platform may call it on a stack of its own."
+	<var: #entry type: 'void (*)(void)'>
+	self subclassResponsibility
+!
 ffiTarget: id
 	"An approved fixed-ABI downcall target in this platform profile, or zero."
 	<var: #id type: 'int32_t'>
@@ -65,6 +70,11 @@ wait: timeoutUs
 !
 shutdown
 	<export>
+!
+run: entry
+	<export>
+	<var: #entry type: 'void (*)(void)'>
+	entry call
 !
 ffiTarget: id
 	<export>

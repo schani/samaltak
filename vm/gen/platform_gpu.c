@@ -1480,6 +1480,7 @@ int submit(int32_t cmd, bool want_fence, bool *ok)
         if (!SDL_SubmitGPUCommandBuffer(cb)) {
             return sdl_fail("SDL_SubmitGPUCommandBuffer");
         }
+        submitted();
         *ok = true;
         return 0;
     }
@@ -1487,6 +1488,7 @@ int submit(int32_t cmd, bool want_fence, bool *ok)
     if (f == NULL) {
         return sdl_fail("SDL_SubmitGPUCommandBufferAndAcquireFence");
     }
+    submitted();
     h = ({
     h_2 = platform_common_table_add_pointer(objs, K_FENCE, f);
     (objs->v + h_2)->dev = dev;

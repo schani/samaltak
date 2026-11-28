@@ -91,9 +91,13 @@ main: n argv: v
 	interpreter activeCtx: ctx.
 	self storeRef: proc at: PROC_SUSPENDED put: memory nilOop.
 	gc rememberIfOld: ctx.
-	interpreter interpret.
+	platform run: (self functionPointer: #runInterpreter).
 	jit shutdownWorker.
 	^0
+!
+runInterpreter
+	<function>
+	interpreter interpret
 !
 jitOption: v at: i count: n
 	"--jit MODE, --jit-threshold N, --jit-osr N, --jit-opt N, --jit-flags a,b,-c or --jit-cache MB at v[i]: answer whether it is one (its value is v[i + 1])."

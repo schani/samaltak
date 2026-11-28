@@ -2921,6 +2921,16 @@ static void release_process(pf_process_request *request)
     free(request->storage);
 }
 
+/* SDLPlatform>>run: */
+void platform_interface_run(void (*entry)(void))
+{
+    if (!init_done) {
+        entry();
+        return;
+    }
+    platform_host_run(entry);
+}
+
 /* SDLPlatform>>shutdown */
 void platform_interface_shutdown(void)
 {
@@ -2952,7 +2962,7 @@ void platform_interface_wait(int64_t timeout_us)
     if (video_inited()) {
         watching = socks && watcher_start();
         if (ms != 0) {
-            SDL_WaitEventTimeout((SDL_Event *)NULL, ms);
+            wait_events(ms);
         }
         if (watching) {
             watcher_stop();
