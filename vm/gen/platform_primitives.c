@@ -96,9 +96,25 @@ static double float_slot(oop a, int i)
 {
     double local;
     double *d;
+    uint64_t r_element;
+    uint64_t v;
+    uint64_t r_follow;
+    uint64_t p;
     memset(&local, 0, sizeof local);
     d = &local;
-    if (!number_of(*(uint64_t *)(a + 16 + 8 * i), d)) {
+    if (!number_of(({
+    v = *(uint64_t *)(a + 16 + 8 * i);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        v = ({
+    p = v;
+    while (((p & 7) == 0) && (((*(uint64_t *)p) & H_FORWARDED) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_element = v;
+    r_element; }), d)) {
         bad = true;
     }
     return *d;
@@ -158,9 +174,25 @@ static uint8_t *pointer_slot(oop a, int i)
 {
     uint64_t local;
     uint64_t *w;
+    uint64_t r_element;
+    uint64_t v;
+    uint64_t r_follow;
+    uint64_t p;
     memset(&local, 0, sizeof local);
     w = &local;
-    if (!u64_of(*(uint64_t *)(a + 16 + 8 * i), w)) {
+    if (!u64_of(({
+    v = *(uint64_t *)(a + 16 + 8 * i);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        v = ({
+    p = v;
+    while (((p & 7) == 0) && (((*(uint64_t *)p) & H_FORWARDED) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_element = v;
+    r_element; }), w)) {
         bad = true;
     }
     return (uint8_t *)*w;
@@ -949,13 +981,21 @@ void prim_raster_draw(void)
     oop a;
     raster_state local;
     raster_state *st;
+    uint64_t r_element;
+    uint64_t v_2;
+    uint64_t r_follow;
+    uint64_t p;
+    uint64_t r_element_2;
+    uint64_t v_3;
+    uint64_t r_follow_2;
+    uint64_t p_2;
     uint8_t *v;
     int64_t first;
     int64_t n;
     int64_t n_2;
     int64_t n_3;
     int32_t f;
-    oop v_2;
+    oop v_4;
     if (!({
     bad = false;
     r_args = prim_nargs == 4;
@@ -994,8 +1034,32 @@ void prim_raster_draw(void)
     st->texture_width = platform_primitives_slot(a, 18);
     st->texture_height = platform_primitives_slot(a, 19);
     st->texture_format = (int32_t)platform_primitives_slot(a, 20);
-    st->linear = *(uint64_t *)(a + 16 + 168) == true_oop;
-    st->wrap = *(uint64_t *)(a + 16 + 176) == true_oop;
+    st->linear = ({
+    v_2 = *(uint64_t *)(a + 16 + 168);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        v_2 = ({
+    p = v_2;
+    while (((p & 7) == 0) && (((*(uint64_t *)p) & H_FORWARDED) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_element = v_2;
+    r_element; }) == true_oop;
+    st->wrap = ({
+    v_3 = *(uint64_t *)(a + 16 + 176);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        v_3 = ({
+    p_2 = v_3;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)p_2) & H_FORWARDED) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_2;
+    r_follow_2; });
+    }
+    r_element_2 = v_3;
+    r_element_2; }) == true_oop;
     v = address_arg(1);
     first = int_arg(2);
     n = int_arg(3);
@@ -1016,8 +1080,8 @@ void prim_raster_draw(void)
         return;
     }
     rasterize(st, v, first, n);
-    v_2 = prim_base[0];
-    prim_result = v_2;
+    v_4 = prim_base[0];
+    prim_result = v_4;
     prim_status = PS_OK;
 }
 
@@ -1359,12 +1423,28 @@ void prim_window_show(void)
 static bool platform_primitives_rect(oop r, int *out)
 {
     int i;
+    uint64_t r_element;
+    uint64_t v_2;
+    uint64_t r_follow;
+    uint64_t p;
     uint64_t v;
     if (!(((r & 7) == 0) && (((int32_t)(((*(uint64_t *)r) >> H_FMT_SHIFT) & H_FMT_MASK) == F_VAR) && ((uint32_t)*(uint64_t *)r == 4)))) {
         return false;
     }
     for (i = 0; i <= 3; i++) {
-        v = *(uint64_t *)(r + 16 + 8 * i);
+        v = ({
+    v_2 = *(uint64_t *)(r + 16 + 8 * i);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        v_2 = ({
+    p = v_2;
+    while (((p & 7) == 0) && (((*(uint64_t *)p) & H_FORWARDED) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_element = v_2;
+    r_element; });
         if (!((v & 1) != 0)) {
             return false;
         }
@@ -1376,8 +1456,24 @@ static bool platform_primitives_rect(oop r, int *out)
 /* PlatformPrimitives>>slot:at: */
 static int64_t platform_primitives_slot(oop a, int i)
 {
+    uint64_t r_element;
+    uint64_t v;
+    uint64_t r_follow;
+    uint64_t p;
     uint64_t o;
-    o = *(uint64_t *)(a + 16 + 8 * i);
+    o = ({
+    v = *(uint64_t *)(a + 16 + 8 * i);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        v = ({
+    p = v;
+    while (((p & 7) == 0) && (((*(uint64_t *)p) & H_FORWARDED) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_element = v;
+    r_element; });
     if (!((o & 1) != 0)) {
         bad = true;
         return 0;
