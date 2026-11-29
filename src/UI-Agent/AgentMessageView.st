@@ -31,7 +31,7 @@ gutterWidth
 
 !AgentMessageView methodsFor: 'drawing'!
 drawSelfOn: aCanvas
-	| font y color |
+	| font color |
 	font := self font.
 	color := self theme ink.
 	item kind == #user ifTrue: [
@@ -41,11 +41,7 @@ drawSelfOn: aCanvas
 		color := self theme ultramarine.
 		aCanvas drawString: 'Error' in: (0 @ self top extent: (self gutterWidth - 12) @ font lineHeight)
 			font: (self theme font: #uiBold) color: color align: #right].
-	self drawSelectionOn: aCanvas.
-	y := self top.
-	self lines do: [:line |
-		aCanvas drawString: line at: self gutterWidth @ y font: font color: color.
-		y := y + font lineHeight]
+	self drawTextWithColor: color on: aCanvas
 ! !
 
 !AgentMessageView methodsFor: 'testing'!
@@ -55,8 +51,6 @@ hasRetry
 
 !AgentMessageView methodsFor: 'selection'!
 selectionRows
-	| rows |
-	rows := OrderedCollection new.
-	self appendSelectionRows: self lines at: self gutterWidth @ self top font: self font to: rows.
-	^rows
+	^self positionWrappedRows: (self wrappedRows: item text font: self font width: self contentWidth)
+		at: self gutterWidth @ self top font: self font
 ! !

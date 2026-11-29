@@ -809,68 +809,11 @@ drawBackgroundsOfRow: r y: y selectionColor: selColor on: aCanvas
 					aCanvas fillRect: (rect left @ (rect bottom - 2) corner: rect right @ rect bottom) color: c]]]].
 	self hasSelection ifTrue: [
 		(self selectionStop >= rs and: [self selectionStart <= (re + 1)]) ifTrue: [
-			(textLayout rectOfRow: r from: self selectionStart to: self selectionStop) ifNotNil: [:rect |
-				aCanvas fillRect: rect color: selColor]]]
+			textLayout drawSelectionInRow: r from: self selectionStart to: self selectionStop color: selColor on: aCanvas]]
 !
 drawTextOfRow: r y: y overrides: overrides forcedColor: forced on: aCanvas
-	"Draw the row's styled runs (TextHighlighter)."
-	| rs re x pos ov mono |
-	rs := textLayout rowStarts at: r.
-	re := textLayout rowEnds at: r.
-	re <= rs ifTrue: [^self].
-	mono := (textLayout isMonoLine: (buffer lineIndexOf: rs)) ifTrue: [textLayout monoAdvance] ifFalse: [false].
-	ov := forced isNil ifTrue: [overrides] ifFalse: [#()].
-	highlighter isActive ifFalse: [
-		^self drawRunFrom: rs to: re x: 0 y: y font: self font color: (forced ifNil: [self theme ink]) overrides: ov mono: mono on: aCanvas].
-	x := 0.
-	pos := rs.
-	highlighter styledRunsFrom: rs to: re color: forced do: [:a :b :f :c |
-		x := textLayout xFrom: pos to: a startX: x.
-		x := self drawRunFrom: a to: b x: x y: y font: f color: c overrides: ov mono: mono on: aCanvas.
-		pos := b]
-!
-drawRunFrom: a to: b x: startX y: y font: aFont color: aColor overrides: overrides mono: mono on: aCanvas
-	"Draw the characters a + 1 .. b starting at startX (relative to the text left), splitting where a mark replaces the color. Answer the x after b."
-	| x cuts |
-	overrides isEmpty ifTrue: [^self drawPlainFrom: a to: b x: startX y: y font: aFont color: aColor mono: mono on: aCanvas].
-	cuts := OrderedCollection new.
-	overrides do: [:o |
-		((o at: 1) > a and: [(o at: 1) < b]) ifTrue: [cuts add: (o at: 1)].
-		((o at: 2) > a and: [(o at: 2) < b]) ifTrue: [cuts add: (o at: 2)]].
-	cuts := (Array with: a) , cuts asSortedCollection asArray , (Array with: b).
-	x := startX.
-	1 to: cuts size - 1 do: [:i |
-		| from to color |
-		from := cuts at: i.
-		to := cuts at: i + 1.
-		color := aColor.
-		overrides do: [:o | (from >= (o at: 1) and: [to <= (o at: 2)]) ifTrue: [color := o at: 3]].
-		x := self drawPlainFrom: from to: to x: x y: y font: aFont color: color mono: mono on: aCanvas].
-	^x
-!
-drawPlainFrom: a to: b x: startX y: y font: aFont color: aColor mono: mono on: aCanvas
-	"mono is the advance of every character when the row is printable ASCII and the font is monospaced, else false."
-	| i j x tab left base text |
-	tab := Character tab.
-	left := textLayout textLeft.
-	text := buffer string.
-	mono == false ifFalse: [
-		aCanvas drawString: text from: a + 1 to: b at: (left + startX) @ y font: aFont color: aColor.
-		^startX + ((b - a) * mono)].
-	base := self font.
-	x := startX.
-	i := a.
-	[i < b] whileTrue: [
-		j := i.
-		[j < b and: [(text at: j + 1) ~~ tab]] whileTrue: [j := j + 1].
-		j > i ifTrue: [
-			aCanvas drawString: text from: i + 1 to: j at: (left + x) @ y font: aFont color: aColor.
-			x := x + (base widthOf: text from: i + 1 to: j)].
-		j < b ifTrue: [
-			x := textLayout nextTabStop: x.
-			j := j + 1].
-		i := j].
-	^x
+	^textLayout drawRow: r at: textLayout textLeft @ y highlighter: highlighter
+		overrides: overrides color: forced defaultColor: self theme ink on: aCanvas
 !
 drawGlideOn: aCanvas
 	| r first last offset |
@@ -960,49 +903,27 @@ cursorAt: aPoint
 	^#ibeam
 !
 mouseDown: anEvent
-	| pos range p |
+	| pos gesture range |
 	anEvent button = 1 ifFalse: [^false].
-	p := self localEventPosition: anEvent.
-	pos := self positionAt: p.
+	pos := self positionAt: (self localEventPosition: anEvent).
+	gesture := buffer selectionGestureAt: pos clicks: anEvent clickCount
+		anchor: (anEvent modifiers shift ifTrue: [anchor] ifFalse: [nil]).
 	dragging := true.
-	anEvent clickCount >= 3 ifTrue: [
-		granularity := #line.
-		range := buffer lineRangeAt: pos.
-		(range at: 2) < buffer size ifTrue: [range at: 2 put: (range at: 2) + 1].
-		^self startDragRange: range].
-	anEvent clickCount = 2 ifTrue: [
-		granularity := #word.
-		^self startDragRange: (buffer wordRangeAt: pos)].
-	granularity := #character.
-	anEvent modifiers shift
-		ifTrue: [self setAnchor: anchor caret: pos]
-		ifFalse: [self setAnchor: pos caret: pos].
-	dragAnchorStart := anchor.
-	dragAnchorStop := anchor.
-	^true
-!
-startDragRange: range
-	dragAnchorStart := range at: 1.
-	dragAnchorStop := range at: 2.
-	self setAnchor: dragAnchorStart caret: dragAnchorStop.
+	granularity := gesture first.
+	dragAnchorStart := gesture second.
+	dragAnchorStop := gesture third.
+	range := buffer selectionForGesture: gesture at: pos.
+	self setAnchor: range first caret: range second.
 	^true
 !
 mouseMove: anEvent
-	| p pos range |
+	| p range |
 	dragging ifFalse: [^false].
 	p := self localEventPosition: anEvent.
 	p y < 0 ifTrue: [self scrollOffset: self scrollOffset - self lineHeight].
 	p y > self height ifTrue: [self scrollOffset: self scrollOffset + self lineHeight].
-	pos := self positionAt: p.
-	granularity == #character ifTrue: [
-		self setAnchor: dragAnchorStart caret: pos.
-		^true].
-	range := granularity == #word ifTrue: [buffer wordRangeAt: pos] ifFalse: [buffer lineRangeAt: pos].
-	(granularity == #line and: [(range at: 2) < buffer size]) ifTrue: [range at: 2 put: (range at: 2) + 1].
-	pos < dragAnchorStart
-		ifTrue: [anchor := dragAnchorStop. caret := range at: 1]
-		ifFalse: [anchor := dragAnchorStart. caret := (range at: 2) max: dragAnchorStop].
-	self setAnchor: anchor caret: caret.
+	range := buffer selectionForGesture: {granularity. dragAnchorStart. dragAnchorStop} at: (self positionAt: p).
+	self setAnchor: range first caret: range second.
 	^true
 !
 mouseUp: anEvent

@@ -65,6 +65,9 @@ offset
 !
 offset: points
 	offset := points
+!
+buffer
+	^buffer
 ! !
 
 !TextLayout methodsFor: 'buffer changes'!
@@ -134,22 +137,7 @@ xFrom: start to: stop startX: x
 	^self advanceFrom: start to: stop startX: x
 !
 advanceFrom: start to: stop startX: x
-	"xFrom:to:startX: measured by the font run by run between tabs, as TextEditor draws (color emoji clusters advance as one)."
-	| tab f result text i j |
-	tab := Character tab.
-	f := self font.
-	text := buffer string.
-	result := x.
-	i := start.
-	[i < stop] whileTrue: [
-		j := i.
-		[j < stop and: [(text at: j + 1) ~~ tab]] whileTrue: [j := j + 1].
-		j > i ifTrue: [result := result + (f widthOf: text from: i + 1 to: j)].
-		j < stop ifTrue: [
-			result := self nextTabStop: result.
-			j := j + 1].
-		i := j].
-	^result
+	^self advanceFrom: start to: stop startX: x font: self font
 !
 xOf: aPosition inRow: r
 	^self xFrom: (self rowStart: r) to: aPosition startX: 0
@@ -158,17 +146,18 @@ xOf: aPosition
 	^self xOf: aPosition inRow: (self rowOf: aPosition)
 !
 positionInRow: r atX: x
-	"The cluster boundary in row r nearest to x (relative to the text left)."
-	| rs re pen text i j next |
+	"The cluster boundary in row r nearest to x."
+	| rs re pen text i j next mono |
 	rs := self rowStart: r.
 	re := self rowEnd: r.
-	(self isMonoLine: (buffer lineIndexOf: rs)) ifTrue: [^rs + ((x / monoAdvance + 0.5) floor max: 0) min: re].
+	mono := self monoAdvanceOfRow: r.
+	mono ifNotNil: [^rs + ((x / mono + 0.5) floor max: 0) min: re].
 	text := buffer string.
 	pen := 0.
 	i := rs.
 	[i < re] whileTrue: [
 		j := (text graphemeClusterEndAfter: i) min: re.
-		next := self advanceFrom: i to: j startX: pen.
+		next := self xFrom: i to: j inRow: r startX: pen.
 		x < (pen + next / 2) ifTrue: [^i].
 		pen := next.
 		i := j].
@@ -182,10 +171,12 @@ rowAtY: y
 !
 positionAt: aPoint
 	"The gap position nearest to a point in view coordinates."
-	| r |
-	aPoint y < (self padY - offset) ifTrue: [^0].
+	| r origin |
+	self rowCount = 0 ifTrue: [^0].
 	r := self rowAtY: aPoint y.
-	^self positionInRow: r atX: aPoint x - self textLeft
+	origin := self rowOrigin: r.
+	aPoint y < origin y ifTrue: [^self rowStart: r].
+	^self positionInRow: r atX: aPoint x - origin x
 !
 caretRectAt: aPosition
 	"The rectangle (view coordinates) of a caret at aPosition."
@@ -205,8 +196,8 @@ rectsFrom: start to: stop
 	^rects
 !
 rectOfRow: r from: start to: stop
-	"The part of row r covering the characters start + 1 .. stop (a line feed counts as a space), or nil."
-	| rs re a b x0 x1 nl y |
+	"The selected part of the row; a line feed counts as a space."
+	| rs re a b x0 x1 nl origin f |
 	rs := self rowStart: r.
 	re := self rowEnd: r.
 	nl := re < buffer size and: [(buffer at: re + 1) == Character lf].
@@ -214,12 +205,48 @@ rectOfRow: r from: start to: stop
 		(start = stop and: [start = rs]) ifFalse: [^nil]].
 	a := start max: rs.
 	b := stop min: re.
-	x0 := self xOf: a inRow: r.
-	x1 := b <= a ifTrue: [x0] ifFalse: [self xFrom: a to: b startX: x0].
-	(nl and: [stop > re]) ifTrue: [x1 := x1 + (self font advanceOf: $ )].
+	x0 := self xFrom: rs to: a inRow: r startX: 0.
+	x1 := self xFrom: a to: b inRow: r startX: x0.
+	f := self fontOfRow: r.
+	(nl and: [stop > re]) ifTrue: [x1 := x1 + (f advanceOf: $ )].
 	x1 <= x0 ifTrue: [^nil].
-	y := (self rowTop: r) - offset.
-	^(self textLeft + x0) @ y corner: (self textLeft + x1) @ (y + self lineHeight)
+	origin := self rowOrigin: r.
+	^(origin + (x0 @ 0)) corner: (origin + (x1 @ f lineHeight))
+!
+rowOrigin: r
+	^self textLeft @ ((self rowTop: r) - offset)
+!
+fontOfRow: r
+	^self font
+!
+xFrom: start to: stop inRow: r startX: x
+	^self xFrom: start to: stop startX: x
+!
+monoAdvanceOfRow: r
+	^(self isMonoLine: (buffer lineIndexOf: (self rowStart: r))) ifTrue: [monoAdvance] ifFalse: [nil]
+!
+advanceFrom: start to: stop startX: x font: f
+	"xFrom:to:startX: measured by the font run by run between tabs, as TextEditor draws (color emoji clusters advance as one)."
+	| tab result text i j |
+	tab := Character tab.
+
+	text := buffer string.
+	result := x.
+	i := start.
+	[i < stop] whileTrue: [
+		j := i.
+		[j < stop and: [(text at: j + 1) ~~ tab]] whileTrue: [j := j + 1].
+		j > i ifTrue: [result := result + (f widthOf: text from: i + 1 to: j)].
+		j < stop ifTrue: [
+			result := self nextTabStop: result font: f.
+			j := j + 1].
+		i := j].
+	^result
+!
+nextTabStop: x font: f
+	| w |
+	w := (f advanceOf: $ ) * (self theme metric: #tabWidth).
+	^((x / w) floor + 1) * w
 ! !
 
 !TextLayout methodsFor: 'rows'!
@@ -362,4 +389,75 @@ visibleRowCount
 !TextLayout class methodsFor: 'instance creation'!
 on: aTextBuffer in: aView
 	^self new buffer: aTextBuffer view: aView; yourself
+! !
+
+!TextLayout methodsFor: 'drawing'!
+drawPlainFrom: a to: b x: startX origin: origin baseFont: base font: aFont color: aColor mono: mono on: aCanvas
+	"mono is the advance of every character when the row is printable ASCII and the font is monospaced, else false."
+	| i j x tab left y text |
+	tab := Character tab.
+	left := origin x. y := origin y.
+	text := buffer string.
+	mono == false ifFalse: [
+		aCanvas drawString: text from: a + 1 to: b at: (left + startX) @ y font: aFont color: aColor.
+		^startX + ((b - a) * mono)].
+
+	x := startX.
+	i := a.
+	[i < b] whileTrue: [
+		j := i.
+		[j < b and: [(text at: j + 1) ~~ tab]] whileTrue: [j := j + 1].
+		j > i ifTrue: [
+			aCanvas drawString: text from: i + 1 to: j at: (left + x) @ y font: aFont color: aColor.
+			x := x + (base widthOf: text from: i + 1 to: j)].
+		j < b ifTrue: [
+			x := self nextTabStop: x font: base.
+			j := j + 1].
+		i := j].
+	^x
+!
+drawRow: r color: color on: canvas
+	^self drawRow: r at: (self rowOrigin: r) highlighter: nil overrides: #()
+		color: nil defaultColor: color on: canvas
+!
+drawSelectionInRow: r from: start to: stop color: color on: canvas
+	(self rectOfRow: r from: start to: stop) ifNotNil: [:rect | canvas fillRect: rect color: color]
+!
+drawRunFrom: a to: b x: startX origin: origin baseFont: base font: aFont color: aColor overrides: overrides mono: mono on: aCanvas
+	"Draw the characters a + 1 .. b starting at startX (relative to the text left), splitting where a mark replaces the color. Answer the x after b."
+	| x cuts |
+	overrides isEmpty ifTrue: [^self drawPlainFrom: a to: b x: startX origin: origin baseFont: base font: aFont color: aColor mono: mono on: aCanvas].
+	cuts := OrderedCollection new.
+	overrides do: [:o |
+		((o at: 1) > a and: [(o at: 1) < b]) ifTrue: [cuts add: (o at: 1)].
+		((o at: 2) > a and: [(o at: 2) < b]) ifTrue: [cuts add: (o at: 2)]].
+	cuts := (Array with: a) , cuts asSortedCollection asArray , (Array with: b).
+	x := startX.
+	1 to: cuts size - 1 do: [:i |
+		| from to color |
+		from := cuts at: i.
+		to := cuts at: i + 1.
+		color := aColor.
+		overrides do: [:o | (from >= (o at: 1) and: [to <= (o at: 2)]) ifTrue: [color := o at: 3]].
+		x := self drawPlainFrom: from to: to x: x origin: origin baseFont: base font: aFont color: color mono: mono on: aCanvas].
+	^x
+!
+drawRow: r at: origin highlighter: highlighter overrides: overrides color: forced defaultColor: ink on: canvas
+	| rs re base mono x pos ov |
+	rs := self rowStart: r.
+	re := self rowEnd: r.
+	re <= rs ifTrue: [^self].
+	base := self fontOfRow: r.
+	mono := (self monoAdvanceOfRow: r) ifNil: [false].
+	ov := forced isNil ifTrue: [overrides] ifFalse: [#()].
+	(highlighter isNil or: [highlighter isActive not]) ifTrue: [
+		^self drawRunFrom: rs to: re x: 0 origin: origin baseFont: base font: base
+			color: (forced ifNil: [ink]) overrides: ov mono: mono on: canvas].
+	x := 0.
+	pos := rs.
+	highlighter styledRunsFrom: rs to: re color: forced do: [:a :b :f :c |
+		x := self xFrom: pos to: a inRow: r startX: x.
+		x := self drawRunFrom: a to: b x: x origin: origin baseFont: base font: f
+			color: c overrides: ov mono: mono on: canvas.
+		pos := b]
 ! !

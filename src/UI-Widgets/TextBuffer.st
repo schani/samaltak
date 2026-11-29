@@ -278,3 +278,31 @@ indexIn: anArray atOrBefore: aPosition
 		(anArray at: mid) <= aPosition ifTrue: [lo := mid] ifFalse: [hi := mid - 1]].
 	^lo
 ! !
+
+!TextBuffer methodsFor: 'selection'!
+selectionRangeAt: position granularity: granularity
+	| range |
+	granularity == #character ifTrue: [^{position. position}].
+	granularity == #word ifTrue: [^self wordRangeAt: position].
+	range := self lineRangeAt: position.
+	(range at: 2) < self size ifTrue: [range at: 2 put: (range at: 2) + 1].
+	^range
+!
+selectionGestureAt: position clicks: clickCount anchor: shiftAnchor
+	| unit range |
+	unit := clickCount >= 3 ifTrue: [#line] ifFalse: [
+		clickCount = 2 ifTrue: [#word] ifFalse: [#character]].
+	range := self selectionRangeAt: position granularity: unit.
+	(unit == #character and: [shiftAnchor notNil]) ifTrue: [range := {shiftAnchor. shiftAnchor}].
+	^{unit. range first. range second}
+!
+selectionForGesture: gesture at: position
+	| unit start stop range |
+	unit := gesture first.
+	start := gesture second.
+	stop := gesture third.
+	unit == #character ifTrue: [^{start. position}].
+	range := self selectionRangeAt: position granularity: unit.
+	position < start ifTrue: [^{stop. range first}].
+	^{start. range second max: stop}
+! !

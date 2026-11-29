@@ -70,10 +70,7 @@ drawSelfOn: aCanvas
 	y := self headerHeight + 6.
 	self isForm ifTrue: [^aCanvas image: item object in: (x @ y extent: (self imageExtentFor: self width))].
 	aCanvas clip: (box insetBy: 1) during: [
-		self drawSelectionOn: aCanvas.
-		(self textLinesFor: self width) do: [:line |
-			aCanvas drawString: line at: x @ y font: self font color: self theme ink.
-			y := y + self font lineHeight]]
+		self drawTextWithColor: self theme ink on: aCanvas]
 ! !
 
 !AgentShowView methodsFor: 'remote control'!
@@ -85,7 +82,9 @@ remoteLabel
 selectionRows
 	| rows |
 	self isForm ifTrue: [^#()].
-	rows := OrderedCollection new.
-	self appendSelectionRows: (self textLinesFor: self width) at: (self gutterWidth + 8) @ (self headerHeight + 6) font: self font to: rows.
-	^rows
+	rows := self wrappedRows: self objectText font: self font width: self width - self gutterWidth - self margin - 16.
+	rows size > 8 ifTrue: [
+		rows := (rows first: 8) copyWith: {'…'. Character lf}.
+		(rows at: 8) at: 2 put: Character lf].
+	^self positionWrappedRows: rows at: (self gutterWidth + 8) @ (self headerHeight + 6) font: self font
 ! !

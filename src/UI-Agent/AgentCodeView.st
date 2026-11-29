@@ -48,52 +48,34 @@ margin
 
 !AgentCodeView methodsFor: 'drawing'!
 drawSelfOn: aCanvas
-	| box x y |
+	| box x y layout sourceCount highlighter font |
 	box := self gutterWidth @ 0 corner: (self width - self margin) @ (self height - 8).
 	aCanvas fillRect: box color: self theme paper.
 	aCanvas strokeRect: box color: self theme ink width: 1.
 	x := box left + 8.
 	aCanvas drawString: 'Code-mode' at: x @ 4 font: (self theme font: #header) color: self theme ink.
 	aCanvas fillRect: (box left @ (self headerHeight - 1) extent: box width @ 1) color: self theme rule.
+	layout := self textLayout.
+	sourceCount := self sourceLines size.
+	highlighter := TextHighlighter on: (TextBuffer string: self source).
+	highlighter ensureTokens.
 	aCanvas clip: (box insetBy: 1) during: [
-		self drawSelectionOn: aCanvas.
-		y := self drawSourceAt: x @ (self headerHeight + 3) on: aCanvas.
-		y := y + 3.
+		self drawSelectionWith: layout on: aCanvas.
+		1 to: sourceCount do: [:r |
+			layout drawRow: r at: (layout rowOrigin: r) highlighter: highlighter
+				overrides: #() color: nil defaultColor: self theme ink on: aCanvas].
+		y := (layout rowOrigin: sourceCount + 1) y.
 		x := box left + 1.
 		[x < (box right - 1)] whileTrue: [
-			aCanvas fillRect: (x @ y extent: 1 @ 1) color: self theme ink.
+			aCanvas fillRect: (x @ (y - 3) extent: 1 @ 1) color: self theme ink.
 			x := x + 3].
-		self drawResultAt: (box left + 8) @ (y + 3) on: aCanvas]
-!
-drawSourceAt: aPoint on: aCanvas
-	"Draw the highlighted source; answer the y below it."
-	| source highlighter start y advance |
-	source := self source.
-	highlighter := TextHighlighter on: (TextBuffer string: source).
-	highlighter ensureTokens.
-	advance := self codeFont widthOf: 'm'.
-	start := 0.
-	y := aPoint y.
-	self sourceLines do: [:line |
-		highlighter isActive ifTrue: [
-			highlighter styledRunsFrom: start to: start + line size color: nil do: [:a :b :font :color |
-				aCanvas drawString: source from: a + 1 to: b at: (aPoint x + (a - start * advance)) @ y font: font color: color]].
-		start := start + line size + 1.
-		y := y + self codeFont lineHeight].
-	^y
-!
-drawResultAt: aPoint on: aCanvas
-	| font x y |
-	font := self resultFont.
-	x := aPoint x.
-	y := aPoint y.
-	aCanvas drawString: '→' at: x @ y font: font color: self theme muted.
-	x := x + (font widthOf: '→ ').
-	(item failed not and: [item objectId notNil]) ifTrue: [
-		x := x + (self drawOref: item objectId at: x @ y on: aCanvas) + 6].
-	self resultLines do: [:line |
-		aCanvas drawString: line at: x @ y font: (item result isNil ifTrue: [self theme font: #smallItalic] ifFalse: [font]) color: self theme ink.
-		y := y + font lineHeight]
+		x := box left + 8.
+		font := self resultFont.
+		aCanvas drawString: '→' at: x @ y font: font color: self theme muted.
+		(item failed not and: [item objectId notNil]) ifTrue: [
+			self drawOref: item objectId at: (x + (font widthOf: '→ ')) @ y on: aCanvas].
+		sourceCount + 1 to: layout rowCount do: [:r |
+			layout drawRow: r color: self theme ink on: aCanvas]]
 ! !
 
 !AgentCodeView methodsFor: 'selection'!
@@ -108,7 +90,7 @@ selectionRows
 	font := self resultFont.
 	x := x + (font widthOf: '→ ').
 	(item failed not and: [item objectId notNil]) ifTrue: [
-		x := x + (font widthOf: item objectId) + 14].
+		x := x + ((self theme font: #codeSmall) widthOf: item objectId) + 14].
 	self appendSelectionRows: self resultLines at: x @ y
 		font: (item result isNil ifTrue: [self theme font: #smallItalic] ifFalse: [font]) to: rows.
 	^rows

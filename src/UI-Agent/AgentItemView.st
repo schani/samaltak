@@ -57,18 +57,7 @@ computeHeightFor: aWidth
 	^self subclassResponsibility
 !
 wrap: aString font: aFont width: aWidth
-	"aString's lines broken at spaces to fit aWidth."
-	| lines |
-	lines := OrderedCollection new.
-	(aString isEmpty ifTrue: [#('')] ifFalse: [aString lines]) do: [:paragraph | | line |
-		line := ''.
-		(paragraph substrings: ' ') do: [:word | | candidate |
-			candidate := line isEmpty ifTrue: [word] ifFalse: [line, ' ', word].
-			((aFont widthOf: candidate) > aWidth and: [line notEmpty])
-				ifTrue: [lines add: line. line := word]
-				ifFalse: [line := candidate]].
-		lines add: line].
-	^lines
+	^(self wrappedRows: aString font: aFont width: aWidth) collect: [:row | row first]
 ! !
 
 !AgentItemView methodsFor: 'drawing'!
@@ -84,6 +73,21 @@ drawOref: anId at: aPoint on: aCanvas
 drawOverlayOn: aCanvas
 	(self hasKeyboardFocus and: [item objectId notNil and: [item failed not]]) ifTrue: [
 		aCanvas strokeRect: ((self gutterWidth @ 0 corner: (self width - self margin) @ (self height - 8)) insetBy: 1) color: self theme ultramarine width: 2]
+!
+drawSelectionWith: layout on: canvas
+	| start stop color |
+	self hasTextSelection ifFalse: [^self].
+	start := selectionAnchor min: selectionEnd.
+	stop := selectionAnchor max: selectionEnd.
+	color := self theme color: #textSelection.
+	1 to: layout rowCount do: [:r |
+		layout drawSelectionInRow: r from: start to: stop color: color on: canvas]
+!
+drawTextWithColor: color on: canvas
+	| layout |
+	layout := self textLayout.
+	self drawSelectionWith: layout on: canvas.
+	1 to: layout rowCount do: [:r | layout drawRow: r color: color on: canvas]
 ! !
 
 !AgentItemView methodsFor: 'remote control'!
@@ -116,18 +120,18 @@ wantsKeyboardFocus
 	^item notNil and: [(item objectId notNil and: [item failed not]) or: [self selectionRows notEmpty]]
 !
 mouseDown: anEvent
-	| offset |
+	| layout offset gesture shiftAnchor |
 	(anEvent button = 1 and: [self wantsKeyboardFocus]) ifFalse: [^false].
 	self focus.
-	self selectionRows isEmpty ifTrue: [^true].
-	offset := self selectionOffsetAt: (self localEventPosition: anEvent).
-	(anEvent modifiers shift and: [selectionAnchor notNil and: [selectionWidth = self width]])
-		ifFalse: [selectionAnchor := offset].
+	layout := self textLayout.
+	layout rowCount = 0 ifTrue: [^true].
+	offset := layout positionAt: (self localEventPosition: anEvent).
+	shiftAnchor := (anEvent modifiers shift and: [selectionWidth = self width])
+		ifTrue: [selectionAnchor] ifFalse: [nil].
+	gesture := layout buffer selectionGestureAt: offset clicks: anEvent clickCount anchor: shiftAnchor.
+	selecting := {layout. gesture}.
 	selectionWidth := self width.
-	selectionEnd := offset.
-	selecting := true.
-	self invalidate.
-	^true
+	^self mouseMove: anEvent
 !
 focusLost
 	super focusLost.
@@ -140,16 +144,21 @@ cursorAt: aPoint
 			ifTrue: [#ibeam] ifFalse: [super cursorAt: aPoint]
 !
 mouseMove: anEvent
-	(selecting == true and: [selectionWidth = self width]) ifFalse: [^false].
-	selectionEnd := self selectionOffsetAt: (self localEventPosition: anEvent).
+	| layout range position |
+	((selecting isNil or: [selecting == false]) or: [selectionWidth ~= self width]) ifTrue: [^false].
+	layout := selecting first.
+	position := layout positionAt: (self localEventPosition: anEvent).
+	range := layout buffer selectionForGesture: selecting second at: position.
+	selectionAnchor := range first.
+	selectionEnd := range second.
 	self invalidate.
 	^true
 !
 mouseUp: anEvent
-	selecting == true ifFalse: [^false].
-	self mouseMove: anEvent.
+	| handled |
+	handled := self mouseMove: anEvent.
 	selecting := false.
-	^true
+	^handled
 !
 keyDown: anEvent
 	| key |
@@ -180,26 +189,8 @@ appendSelectionRows: lines at: origin font: font to: rows
 		rows add: {line. origin x @ y. font}.
 		y := y + font lineHeight]
 !
-selectionOffsetAt: aPoint
-	| offset |
-	offset := 0.
-	self selectionRows do: [:row | | line origin font |
-		line := row first.
-		origin := row second.
-		font := row third.
-		aPoint y < origin y ifTrue: [^offset].
-		aPoint y < (origin y + font lineHeight) ifTrue: [
-			^offset + (font indexAt: aPoint x - origin x in: line)].
-		offset := offset + line size + 1].
-	^offset - 1 max: 0
-!
 selectionText
-	| rows |
-	rows := self selectionRows.
-	^String streamContents: [:stream |
-		rows doWithIndex: [:row :i |
-			i > 1 ifTrue: [stream nextPut: Character lf].
-			stream nextPutAll: row first]]
+	^self textOfRows: self selectionRows
 !
 hasTextSelection
 	^selectionAnchor notNil and: [selectionWidth = self width and: [selectionAnchor ~= selectionEnd]]
@@ -208,26 +199,40 @@ selectedText
 	self hasTextSelection ifFalse: [^''].
 	^self selectionText copyFrom: (selectionAnchor min: selectionEnd) + 1 to: (selectionAnchor max: selectionEnd)
 !
-drawSelectionOn: aCanvas
-	| start stop offset color |
-	self hasTextSelection ifFalse: [^self].
-	start := selectionAnchor min: selectionEnd.
-	stop := selectionAnchor max: selectionEnd.
-	offset := 0.
-	color := self theme color: #textSelection.
-	self selectionRows do: [:row | | line origin font a b left right |
-		line := row first.
-		origin := row second.
-		font := row third.
-		a := (start - offset) max: 0.
-		b := (stop - offset) min: line size.
-		b > a ifTrue: [
-			left := a = 0 ifTrue: [0] ifFalse: [font widthOf: (line copyFrom: 1 to: a)].
-			right := font widthOf: (line copyFrom: 1 to: b).
-			aCanvas fillRect: (origin + (left @ 0) extent: (right - left) @ font lineHeight) color: color].
-		offset := offset + line size + 1]
-!
 clearTextSelection
 	selectionAnchor := selectionEnd := selectionWidth := nil.
 	selecting := false
+!
+wrappedRows: aString font: aFont width: aWidth
+	"Pair each displayed line with the separator that follows it."
+	| rows |
+	rows := OrderedCollection new.
+	(aString isEmpty ifTrue: [#('')] ifFalse: [aString lines]) do: [:paragraph | | line |
+		line := ''.
+		(paragraph substrings: ' ') do: [:word | | candidate |
+			candidate := line isEmpty ifTrue: [word] ifFalse: [line, ' ', word].
+			((aFont widthOf: candidate) > aWidth and: [line notEmpty])
+				ifTrue: [rows add: {line. Character space}. line := word]
+				ifFalse: [line := candidate]].
+		rows add: {line. Character lf}].
+	^rows
+!
+positionWrappedRows: wrapped at: origin font: font
+	| y |
+	y := origin y.
+	^wrapped collect: [:row | | positioned |
+		positioned := {row first. origin x @ y. font. row second}.
+		y := y + font lineHeight.
+		positioned]
+!
+textLayout
+	| rows |
+	rows := self selectionRows.
+	^PositionedTextLayout new rows: rows buffer: (TextBuffer string: (self textOfRows: rows)) theme: self theme
+!
+textOfRows: rows
+	^String streamContents: [:stream |
+		rows doWithIndex: [:row :i |
+			stream nextPutAll: row first.
+			i < rows size ifTrue: [stream nextPut: (row size = 4 ifTrue: [row fourth] ifFalse: [Character lf])]]]
 ! !
