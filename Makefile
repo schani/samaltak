@@ -62,6 +62,7 @@ test-native-lowtalk: fresh-image
 	CC="$(CC)" tests/vm/lowtalk_native_allocation_test.sh "$(OUT)/samaltak.image" "$(VM)"
 	CC="$(CC)" python3 tests/vm/native_lowtalk_test.py "$(OUT)/samaltak.image" "$(VM)"
 	CC="$(CC)" python3 tests/vm/native_lowtalk_recursion_test.py "$(OUT)/samaltak.image" "$(VM)"
+	python3 tests/vm/native_lowtalk_outline_test.py "$(OUT)/samaltak.image" "$(VM)"
 	tests/vm/lowtalk_native_abi_test.sh "$(OUT)/samaltak.image" "$(VM)"
 	CC="$(CC)" tests/vm/lowtalk_native_float_test.sh "$(OUT)/samaltak.image" "$(VM)"
 	CC="$(CC)" tests/vm/lowtalk_native_storage_test.sh "$(OUT)/samaltak.image" "$(VM)"

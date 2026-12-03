@@ -1,5 +1,5 @@
 Object subclass: #TCodeGenerator
-	instanceVariableNames: 'translator function cModule locals usedNames block frame env labelCounter interpreterLoop opsTable nextExpression labelParameters inferring'
+	instanceVariableNames: 'translator function cModule locals usedNames block frame env labelCounter interpreterLoop opsTable nextExpression labelParameters inferring outliner outlineSource privateLocals'
 	classVariableNames: 'ControlSelectors'
 	package: 'VM-Translator'!
 
@@ -23,18 +23,16 @@ translator: aTranslator inferring: aBoolean
 setTranslator: aTranslator inferring: aBoolean
 	translator := aTranslator.
 	inferring := aBoolean
+!
+outliner: anOutlinerOrNil
+	outliner := anOutlinerOrNil
 ! !
 
 !TCodeGenerator methodsFor: 'generating'!
 generate: aTFunction
 	"Answer the TCFunction of aTFunction (a #function). Inferring, it only feeds the signatures (docs/lowtalk.md, Functions): a statement that cannot be translated yet is left out, the function runs again when something it depends on changes."
 	| body result |
-	function := aTFunction.
-	cModule := aTFunction module.
-	locals := OrderedCollection new.
-	usedNames := Set new.
-	labelCounter := 0.
-	labelParameters := Dictionary new.
+	self beginFunction: aTFunction.
 	interpreterLoop := self callsDispatchLoop: aTFunction.
 	frame := TFrame kind: #function function: aTFunction module: cModule parent: nil.
 	frame returnType: aTFunction returnType.
@@ -44,6 +42,7 @@ generate: aTFunction
 		cName := self reserveName: (LowtalkNames snake: arg).
 		type := aTFunction parameterTypeAt: i.
 		(inferring or: [type notNil]) ifFalse: [self error: 'nothing gives the type of parameter ' , arg , ': no call site (declare it with <var: #' , arg , ' type: ''T''>)' node: nil].
+		self notePrivateLocal: cName.
 		env at: arg put: (TBinding local: cName type: type)].
 	interpreterLoop ifTrue: [self declareRegisters].
 	body := CBlock new.
@@ -62,6 +61,38 @@ generate: aTFunction
 		locals: locals
 		body: body.
 	^result
+!
+beginFunction: aTFunction
+	function := aTFunction.
+	cModule := aTFunction module.
+	locals := OrderedCollection new.
+	usedNames := Set new.
+	labelCounter := 0.
+	labelParameters := Dictionary new.
+	privateLocals := outliner ifNotNil: [Set new]
+!
+generateOutline: alias source: source bindings: bindings
+	"Earlier copies recorded linkage in the same emission module. Trying
+	this specialization must not add dependencies or change visibility."
+	| f |
+	self beginFunction: alias.
+	interpreterLoop := false.
+	outlineSource := source.
+	block := CBlock new.
+	f := TFrame kind: #inline function: source module: source module parent: nil.
+	frame := f.
+	env := f env.
+	source arguments do: [:name |
+		(bindings lookup: name) ifNotNil: [:binding |
+			| value |
+			value := binding expression.
+			value isConstant ifTrue: [env at: name put: binding]]].
+	alias arguments doWithIndex: [:name :i |
+		| ref |
+		ref := CVarRef name: (self reserveName: (LowtalkNames snake: name)) type: (alias parameterTypeAt: i).
+		env at: name put: (TBinding expression: ref)].
+	self expandInline: source frame: f valueWanted: false node: nil.
+	^TCFunction new setFunction: alias locals: locals body: block
 ! !
 
 !TCodeGenerator methodsFor: 'names'!
@@ -76,15 +107,32 @@ reserveName: aString
 	^name
 !
 newLocal: aString type: aCType
-	"Declare a new local of the C function; answer a reference to it."
+	"Private scalar storage: its value may be snapshotted by an outline call."
+	| ref |
+	ref := self newAddressableLocal: aString type: aCType.
+	self notePrivateLocal: ref name.
+	^ref
+!
+newAddressableLocal: aString type: aCType
 	| name |
 	name := self reserveName: aString.
 	locals add: (CDeclaration name: name type: aCType initializer: nil).
 	^CVarRef name: name type: aCType
 !
+addressOfLocal: aCVarRef
+	"Lowtalk cannot take the address of an ordinary variable. Only the
+	anonymous storage from local: and the overflow result use this path."
+	(privateLocals notNil and: [privateLocals includes: aCVarRef name]) ifTrue: [
+		self error: 'address of a private local' node: nil].
+	^CUnary operator: '&' operand: aCVarRef type: aCVarRef type pointer
+!
+notePrivateLocal: aString
+	privateLocals ifNotNil: [privateLocals add: aString]
+!
 declareLocal: aTBinding type: aCType
 	"Give a lazily typed local its type at its first assignment."
 	aTBinding type: aCType.
+	self notePrivateLocal: aTBinding cName.
 	locals add: (CDeclaration name: aTBinding cName type: aCType initializer: nil)
 !
 newLabel: aString
@@ -152,6 +200,7 @@ returnStatement: aReturnNode
 	"A return leaves the frame the method was written in (blocks return from their home)."
 	| home |
 	home := frame.
+	self checkOutlineReturn: aReturnNode value.
 	home kind == #function ifTrue: [^self functionReturn: aReturnNode value].
 	home kind == #inline ifTrue: [^self inlineReturn: aReturnNode value frame: home].
 	home isInterpreterFrame ifTrue: [^self interpreterReturn: aReturnNode value].
@@ -362,7 +411,7 @@ globalReference: aTGlobal
 		ifTrue: [
 			interpreterLoop ifFalse: [^self error: aTGlobal name , ' is a register of the interpreter loop' node: nil].
 			^CVarRef name: aTGlobal cName type: aTGlobal type].
-	inferring ifFalse: [aTGlobal noteUsedFrom: cModule].
+	(inferring not and: [outlineSource isNil]) ifTrue: [aTGlobal noteUsedFrom: cModule].
 	^(CVarRef name: aTGlobal cName type: aTGlobal type) globalReference: aTGlobal
 !
 constantNamed: aString ifAbsent: aBlock
@@ -402,6 +451,7 @@ send: aSelector to: aTModule arguments: argNodes node: aNode valueWanted: aBoole
 	f kind == #function ifTrue: [^self call: f arguments: argNodes node: aNode].
 	f kind == #inline ifTrue: [^self inline: f module: (translator moduleFor: f module moduleClass) arguments: argNodes node: aNode valueWanted: aBoolean].
 	f kind == #currentBytecode ifTrue: [
+		outlineSource notNil ifTrue: [self error: 'outlined method depends on bytecode' node: aNode].
 		frame bytecode notNil ifTrue: [^self integerConstant: frame bytecode hex: true].
 		^self inline: f module: f module arguments: argNodes node: aNode valueWanted: aBoolean].
 	f kind == #dispatchLoop ifTrue: [
@@ -412,7 +462,9 @@ send: aSelector to: aTModule arguments: argNodes node: aNode valueWanted: aBoole
 !
 call: aTFunction arguments: argNodes node: aNode
 	| args |
-	inferring ifTrue: [aTFunction signature addDependent: function] ifFalse: [aTFunction noteCalledFrom: cModule].
+	inferring
+		ifTrue: [aTFunction signature addDependent: function]
+		ifFalse: [outlineSource isNil ifTrue: [aTFunction noteCalledFrom: cModule]].
 	args := OrderedCollection new.
 	argNodes doWithIndex: [:a :i |
 		| e t |
@@ -447,8 +499,9 @@ isAdaptive: aCExpr
 externSend: aSelector library: aLibraryClass arguments: argNodes node: aNode
 	| ext ftype args |
 	ext := translator externFor: aSelector library: aLibraryClass.
-	translator noteLibraryCalled: aLibraryClass.
-	inferring ifFalse: [translator noteReferencedExtern: ext].
+	outlineSource isNil ifTrue: [
+		translator noteLibraryCalled: aLibraryClass.
+		inferring ifFalse: [translator noteReferencedExtern: ext]].
 	ext kind == #variable ifTrue: [^(CVarRef name: ext cName type: ext type) beGlobalReference].
 	ext kind == #macro ifTrue: [^(CRaw pureText: ext cName type: ext type)].
 	ftype := ext type.
@@ -491,7 +544,7 @@ inline: aTFunction module: aTModule arguments: argNodes node: aNode valueWanted:
 !
 inline: aTFunction module: aTModule arguments: argNodes node: aNode valueWanted: aBoolean dispatching: isDispatching
 	"Expand aTFunction here. Arguments that are pure expressions are substituted, blocks are inlined where they are evaluated, arguments it never reads are evaluated as statements, other arguments go through a local. If isDispatching, the expansion ends a handler: its returns dispatch."
-	| f stmts result body |
+	| f candidate match start |
 	f := TFrame kind: #inline function: aTFunction module: aTModule parent: frame.
 	f valueWanted: aBoolean.
 	f exitDispatches: isDispatching.
@@ -511,6 +564,22 @@ inline: aTFunction module: aTModule arguments: argNodes node: aNode valueWanted:
 								tmp := self newLocal: (LowtalkNames snake: name) type: (self valueType: e).
 								block add: (CExprStatement expression: (CBinary operator: '=' left: tmp right: e type: tmp type)).
 								f env at: name put: (TBinding expression: tmp)]]]].
+	(outliner notNil and: [aBoolean not and: [isDispatching not and: [interpreterLoop not]]]) ifTrue: [
+		match := outliner candidateFor: aTFunction bindings: f env privateLocals: privateLocals from: cModule.
+		match notNil ifTrue: [
+			candidate := match key.
+			outliner isCensus ifTrue: [
+				start := block statements size + 1.
+				self expandInline: aTFunction frame: f valueWanted: false node: aNode.
+				outliner record: candidate statements: block statements from: start.
+				^nil].
+			candidate definition notNil ifTrue: [
+				block add: (outliner call: candidate definition arguments: match value).
+				^nil]]].
+	^self expandInline: aTFunction frame: f valueWanted: aBoolean node: aNode
+!
+expandInline: aTFunction frame: f valueWanted: aBoolean node: aNode
+	| stmts result body |
 	stmts := aTFunction statements.
 	"^expression alone: an expression"
 	(aBoolean and: [stmts size = 1 and: [stmts first isReturn and: [aTFunction temporaries isEmpty]]]) ifTrue: [
@@ -537,9 +606,14 @@ inline: aTFunction module: aTModule arguments: argNodes node: aNode valueWanted:
 	result type isNil ifTrue: [^self error: aTFunction selector , ' answers no value' node: aNode].
 	^CStatementExpr block: body result: result type: result type
 !
+checkOutlineReturn: aNode
+	(frame function == outlineSource and: [aNode isVariable and: [aNode isSelf]]) ifTrue: [
+		self error: 'outlined method returns self' node: aNode]
+!
 finalInlineReturn: aNode frame: aTFrame
 	"The last statement: no jump needed."
 	| e |
+	self checkOutlineReturn: aNode.
 	aTFrame noteReturn.
 	aTFrame exitDispatches ifTrue: [^self dispatchingReturn: aNode].
 	aTFrame valueWanted ifFalse: [
@@ -905,10 +979,10 @@ overflowCheck: aMessageNode receiver: rcv
 	self requireInteger: rcv node: aMessageNode.
 	self requireInteger: arg node: aMessageNode.
 	int64 := translator registry at: 'int64_t'.
-	r := self newLocal: (LowtalkNames snake: blk arguments first name) type: int64.
+	r := self newAddressableLocal: (LowtalkNames snake: blk arguments first name) type: int64.
 	builtin := op == #ifNoOverflowAdd:do: ifTrue: ['__builtin_add_overflow'] ifFalse: [
 		op == #ifNoOverflowSub:do: ifTrue: ['__builtin_sub_overflow'] ifFalse: ['__builtin_mul_overflow']].
-	cond := CUnary operator: '!!' operand: (CCall function: builtin arguments: (Array with: (self cast: rcv to: int64) with: (self cast: arg to: int64) with: (CUnary operator: '&' operand: r type: int64 pointer)) type: (translator registry at: 'bool')) type: (translator registry at: 'bool').
+	cond := CUnary operator: '!!' operand: (CCall function: builtin arguments: (Array with: (self cast: rcv to: int64) with: (self cast: arg to: int64) with: (self addressOfLocal: r)) type: (translator registry at: 'bool')) type: (translator registry at: 'bool').
 	block add: (CIf condition: cond then: (self blockBody: blk arguments: (Array with: r)) else: nil)
 !
 isCallSelector: aSymbol
@@ -1329,17 +1403,18 @@ typeArgument: aNode
 localStorage: aCType node: aNode
 	"self local: 'T': a zeroed T that lives until the function returns."
 	| storage |
-	storage := self newLocal: 'local' type: aCType.
-	block add: (CExprStatement expression: (CCall function: 'memset' arguments: (Array with: (CUnary operator: '&' operand: storage type: aCType pointer) with: (CConst value: 0 type: (translator registry at: 'int')) with: (CSizeOf operand: storage type: (translator registry at: 'size_t'))) type: self voidPointer)).
+	outlineSource notNil ifTrue: [self error: 'outlined method needs caller storage' node: aNode].
+	storage := self newAddressableLocal: 'local' type: aCType.
+	block add: (CExprStatement expression: (CCall function: 'memset' arguments: (Array with: (self addressOfLocal: storage) with: (CConst value: 0 type: (translator registry at: 'int')) with: (CSizeOf operand: storage type: (translator registry at: 'size_t'))) type: self voidPointer)).
 	aCType isArray ifTrue: [^storage].
-	^CUnary operator: '&' operand: storage type: aCType pointer
+	^self addressOfLocal: storage
 !
 functionPointer: aNode node: aMessageNode
 	| f |
 	(aNode isLiteral and: [aNode value isSymbol]) ifFalse: [^self error: 'functionPointer: needs a selector literal' node: aMessageNode].
 	f := translator lookup: aNode value in: frame module.
 	(f isNil or: [f kind ~~ #function]) ifTrue: [^self error: aNode value , ' is not a function of ' , frame module name node: aMessageNode].
-	inferring ifFalse: [
+	(inferring not and: [outlineSource isNil]) ifTrue: [
 		f noteAddressTaken.
 		f noteCalledFrom: cModule].
 	^CSymbolAddress name: f cName type: (CPointerType to: f signature)

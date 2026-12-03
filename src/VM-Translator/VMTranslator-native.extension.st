@@ -8,7 +8,10 @@ nativeAssemblyForModules: aCollection
 	^(self nativeModuleForModules: aCollection) assembly
 !
 nativeModuleForModules: aCollection
-	| native selected cFunctions |
+	^self nativeModuleForModules: aCollection outlining: false
+!
+nativeModuleForModules: aCollection outlining: closed
+	| native selected cFunctions outliner |
 	((arch notNil and: [arch ~= #x86_64]) or: [os notNil and: [os ~= #linux]]) ifTrue: [
 		^self error: 'native assembly targets x86-64 Linux only'].
 	selected := IdentitySet withAll: aCollection.
@@ -24,7 +27,8 @@ nativeModuleForModules: aCollection
 		yourself.
 	os notNil ifTrue: [native setOS: os].
 	native setArch: #x86_64.
-	cFunctions := native prepareTypedFunctions.
+	outliner := closed ifTrue: [LTNativeOutliner new setTranslator: native selected: selected; yourself] ifFalse: [nil].
+	cFunctions := native prepareTypedFunctionsWith: outliner.
 	^LTNativeModule new
 		setFunctions: cFunctions modules: native translatedModules selected: selected translator: native
 !

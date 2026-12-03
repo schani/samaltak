@@ -51,6 +51,8 @@ tests/vm/native_headless_smoke.sh build/samaltak-native build/samaltak.image
 
 On x86-64 Linux, the driver uses the bootstrap VM and development image to emit assembly for the headless modules and primitive table. GNU `as` and `ld` link a PIE with glibc development startup objects and system libraries. The driver neither generates C nor invokes a C compiler. The display platform is excluded.
 
+The headless executable shares repeated statement-position inline expansions through private calls. The specialization keeps the original parameter types and constants. Calls are selected after normal inline argument evaluation; block arguments, substituted globals, addressable locals, interpreter dispatch and caller-lifetime storage stay inline. C and open native module builds still expand inline methods at their use sites.
+
 With the bootstrap inputs built, `make native-headless-vm` builds the executable and `make test-native-headless` also runs the smoke. The smoke checks the primitive table, GC and a traced core FFI call under the interpreter, baseline JIT and optimizing JIT. Use `--diagnose` to report lowering errors without linking.
 
 ## Correctness and performance

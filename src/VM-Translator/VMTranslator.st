@@ -186,9 +186,11 @@ translateForArch
 	^files
 !
 prepareTypedFunctions
+	^self prepareTypedFunctionsWith: nil
+!
+prepareTypedFunctionsWith: anOutlinerOrNil
 	"Assign names, infer signatures and lower to typed trees, without printing C."
-	| cFunctions |
-	cFunctions := OrderedCollection new.
+	| cFunctions reserved definitions |
 	referencedExterns := IdentitySet new.
 	self checkTargetOSes.
 	self checkTargetArchs.
@@ -196,10 +198,28 @@ prepareTypedFunctions
 	approvedFFI := TApprovedFFI fromFunctions: (self translatedModules inject: OrderedCollection new into: [:all :m |
 		all addAll: m functions values; yourself]).
 	self inferSignatures.
+	anOutlinerOrNil isNil ifTrue: [^self lowerTypedFunctionsWith: nil].
+	reserved := self reservedCNames.
+	self functionsSorted do: [:f | reserved add: f cName].
+	anOutlinerOrNil reserve: reserved.
+	cFunctions := self lowerTypedFunctionsWith: anOutlinerOrNil.
+	definitions := anOutlinerOrNil selectFrom: cFunctions.
+	definitions isEmpty ifTrue: [^cFunctions].
+	cFunctions := self lowerTypedFunctionsWith: anOutlinerOrNil.
+	(anOutlinerOrNil pruneFrom: cFunctions) ifTrue: [
+		cFunctions := self lowerTypedFunctionsWith: anOutlinerOrNil.
+		(anOutlinerOrNil pruneFrom: cFunctions) ifTrue: [^self lowerTypedFunctionsWith: nil]].
+	^cFunctions addAll: anOutlinerOrNil definitions; yourself
+!
+lowerTypedFunctionsWith: anOutlinerOrNil
+	| cFunctions |
+	cFunctions := OrderedCollection new.
 	self translatedModules do: [:m |
+		| outliner |
+		outliner := (anOutlinerOrNil notNil and: [anOutlinerOrNil includesModule: m]) ifTrue: [anOutlinerOrNil] ifFalse: [nil].
 		(m functions values asSortedCollection: [:a :b | a selector <= b selector]) do: [:f |
 			f isFunction ifTrue: [
-				[cFunctions add: ((TCodeGenerator translator: self inferring: false) generate: f)]
+				[cFunctions add: ((TCodeGenerator translator: self inferring: false) outliner: outliner; generate: f)]
 					on: TranslationError
 					do: [:e | errors add: e messageText. e return: nil]]]].
 	errors notEmpty ifTrue: [^TranslationError signal: (errors inject: '' into: [:acc :e | acc , e , (String with: Character lf)])].
