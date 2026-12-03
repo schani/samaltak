@@ -12,7 +12,7 @@ generate: aTCFunction on: aModuleEmitter
 
 !LTNativeFunction methodsFor: 'generating'!
 generate: aTCFunction on: aModuleEmitter
-	| assembly optimizer translated |
+	| assembly optimizer translated names |
 	module := aModuleEmitter.
 	function := aTCFunction function.
 	module validateSymbol: function cName.
@@ -24,8 +24,11 @@ generate: aTCFunction on: aModuleEmitter
 	maximumTemporaryBytes := 0.
 	self checkABI: function functionType.
 	self checkReturnType: self returnType.
+	names := self parameterNames.
+	translated := LTNativeLocalForwarding new optimize: aTCFunction
+		parameters: (names with: function functionType parameterTypes collect: [:name :type | name -> type]).
 	optimizer := LTNativeLoopOptimizer new.
-	translated := optimizer optimize: aTCFunction parameters: self parameterNames.
+	translated := optimizer optimize: translated parameters: names.
 	self allocate: translated coldNames: optimizer captureNames.
 	stream := WriteStream on: String new.
 	self statement: (self extractEntryGuardFrom: translated).

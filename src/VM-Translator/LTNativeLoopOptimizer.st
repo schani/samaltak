@@ -21,7 +21,7 @@ optimize: aTCFunction parameters: parameterNames
 	reads := Dictionary new.
 	serial := 0.
 	captureNames := OrderedCollection new.
-	self visit: aTCFunction body do: [:node | self record: node].
+	LTNativeTreeTransform visit: aTCFunction body do: [:node | self record: node].
 	hasLoop ifFalse: [^aTCFunction].
 	body := self optimizeNode: aTCFunction body.
 	body == aTCFunction body ifTrue: [^aTCFunction].
@@ -32,7 +32,7 @@ captureNames
 !
 optimizeNode: node
 	(node isKindOf: CBlock) ifTrue: [^self optimizeBlock: node].
-	^self map: node using: [:child | self optimizeNode: child]
+	^LTNativeTreeTransform map: node using: [:child | self optimizeNode: child]
 !
 optimizeBlock: block
 	| assigned statements changed |
@@ -48,7 +48,7 @@ optimizeBlock: block
 		changed := changed or: [replacement ~~ statement].
 		"A named entry can bypass earlier definitions in this block."
 		assigned size > parameters size ifTrue: [
-			self visit: statement do: [:node |
+			LTNativeTreeTransform visit: statement do: [:node |
 				(node isKindOf: CLabel) ifTrue: [assigned := parameters copy]]].
 		(self plainAssignment: statement) ifNotNil: [:assignment |
 			assigned add: assignment left name]].
@@ -59,7 +59,7 @@ optimizeLoop: loop assigned: assigned
 	jumps := IdentitySet new.
 	labels := OrderedCollection new.
 	written := Set new.
-	self visit: loop do: [:node |
+	LTNativeTreeTransform visit: loop do: [:node |
 		(node isKindOf: CGoto) ifTrue: [jumps add: node].
 		(node isKindOf: CLabel) ifTrue: [labels add: node name].
 		self writtenName: node ifPresent: [:name | written add: name]].
@@ -117,12 +117,12 @@ visitCurrentLoop: node do: action
 	(node isKindOf: CSwitch) ifTrue: [^self visitCurrentLoop: node expression do: action].
 	(node isKindOf: CConditional) ifTrue: [^self visitCurrentLoop: node condition do: action].
 	(self isShortCircuit: node) ifTrue: [^self visitCurrentLoop: node left do: action].
-	self map: node using: [:child | self visitCurrentLoop: child do: action. child]
+	LTNativeTreeTransform map: node using: [:child | self visitCurrentLoop: child do: action. child]
 !
 replace: key by: reference in: node invariant: invariant
 	node ifNil: [^nil].
 	(self keyOf: node invariant: invariant) = key ifTrue: [^reference].
-	^self map: node using: [:child | self replace: key by: reference in: child invariant: invariant]
+	^LTNativeTreeTransform map: node using: [:child | self replace: key by: reference in: child invariant: invariant]
 !
 newTemporaryOf: type
 	| name |
@@ -243,7 +243,7 @@ simplifyLoopBody: body invariant: invariant
 			aliases keys copy do: [:name |
 				| value |
 				value := aliases at: name.
-				self visit: value do: [:node |
+				LTNativeTreeTransform visit: value do: [:node |
 					((self isLocal: node) and: [node name = assignment left name]) ifTrue: [
 						aliases removeKey: name ifAbsent: []]]]]].
 	changed ifFalse: [^body].
@@ -252,10 +252,10 @@ simplifyLoopBody: body invariant: invariant
 		| original remaining |
 		original := 0.
 		remaining := 0.
-		self visit: body do: [:node |
+		LTNativeTreeTransform visit: body do: [:node |
 			((self isLocal: node) and: [node name = name]) ifTrue: [original := original + 1]].
 		original = (reads at: name) ifTrue: [
-			self visit: result do: [:node |
+			LTNativeTreeTransform visit: result do: [:node |
 				((self isLocal: node) and: [node name = name]) ifTrue: [remaining := remaining + 1]].
 			remaining = 1 ifTrue: [
 				result statements removeAllSuchThat: [:statement |
@@ -264,7 +264,7 @@ simplifyLoopBody: body invariant: invariant
 	^result
 !
 hasNoWritesIn: expression
-	self visit: expression do: [:node |
+	LTNativeTreeTransform visit: expression do: [:node |
 		((node isKindOf: CStatementExpr) or: [(node isKindOf: CBinary) and: [
 			#('=' '+=' '-=') includes: node operator]]) ifTrue: [^false]].
 	^true
@@ -277,7 +277,7 @@ isPrefixValue: value
 simplify: node aliases: aliases invariant: invariant
 	| rewritten folded available |
 	available := ((node isKindOf: CConditional) or: [self isShortCircuit: node]) ifTrue: [nil] ifFalse: [aliases].
-	rewritten := self map: node using: [:child | self simplify: child aliases: available invariant: invariant].
+	rewritten := LTNativeTreeTransform map: node using: [:child | self simplify: child aliases: available invariant: invariant].
 	(rewritten isKindOf: CBinary) ifFalse: [^rewritten].
 	folded := self foldOffsets: rewritten.
 	folded ~~ rewritten ifTrue: [^folded].
@@ -328,80 +328,4 @@ factorPointer: node aliases: aliases invariant: invariant
 aliasOf: node in: aliases
 	(self isLocal: node) ifFalse: [^node].
 	^aliases at: node name ifAbsent: [node]
-! !
-
-!LTNativeLoopOptimizer methodsFor: 'tree traversal'!
-visit: node do: action
-	node ifNil: [^self].
-	action value: node.
-	self map: node using: [:child | self visit: child do: action. child]
-!
-map: node using: transform
-	(node isKindOf: CBlock) ifTrue: [
-		^self mapChildren: node statements of: node using: transform build: [:children |
-			CBlock new addAll: children; yourself]].
-	(node isKindOf: CExprStatement) ifTrue: [
-		^self mapChildren: {node expression} of: node using: transform build: [:c |
-			CExprStatement expression: c first]].
-	(node isKindOf: CBinary) ifTrue: [
-		^self mapChildren: {node left. node right} of: node using: transform build: [:c |
-			CBinary operator: node operator left: c first right: c last type: node type]].
-	(node isKindOf: CUnary) ifTrue: [
-		^self mapChildren: {node operand} of: node using: transform build: [:c |
-			CUnary operator: node operator operand: c first type: node type]].
-	(node isKindOf: CCast) ifTrue: [
-		^self mapChildren: {node operand} of: node using: transform build: [:c |
-			CCast to: node type operand: c first]].
-	(node isKindOf: CCall) ifTrue: [
-		| callee args |
-		callee := node function.
-		args := callee isString ifTrue: [node arguments] ifFalse: [{callee} , node arguments].
-		^self mapChildren: args of: node using: transform build: [:c |
-			(CCall function: (callee isString ifTrue: [callee] ifFalse: [c first])
-				arguments: (callee isString ifTrue: [c] ifFalse: [c allButFirst]) type: node type)
-					noReturn: node isNoReturn; yourself]].
-	(node isKindOf: CIndex) ifTrue: [
-		^self mapChildren: {node base. node index} of: node using: transform build: [:c |
-			CIndex base: c first index: c last type: node type]].
-	(node isKindOf: CMember) ifTrue: [
-		^self mapChildren: {node base} of: node using: transform build: [:c |
-			CMember base: c first field: node field arrow: node isArrow type: node type]].
-	(node isKindOf: CConditional) ifTrue: [
-		^self mapChildren: {node condition. node trueExpression. node falseExpression} of: node using: transform build: [:c |
-			CConditional condition: c first ifTrue: c second ifFalse: c last type: node type]].
-	(node isKindOf: CStatementExpr) ifTrue: [
-		^self mapChildren: {node block. node result} of: node using: transform build: [:c |
-			CStatementExpr block: c first result: c last type: node type]].
-	(node isKindOf: CWhile) ifTrue: [
-		^self mapChildren: {node condition. node body} of: node using: transform build: [:c |
-			CWhile condition: c first body: c last]].
-	(node isKindOf: CFor) ifTrue: [
-		^self mapChildren: {node init. node condition. node step. node body} of: node using: transform build: [:c |
-			CFor init: c first condition: c second step: (c at: 3) body: c last]].
-	(node isKindOf: CIf) ifTrue: [
-		^self mapChildren: {node condition. node thenBlock. node elseBlock} of: node using: transform build: [:c |
-			CIf condition: c first then: c second else: c last]].
-	(node isKindOf: CSwitch) ifTrue: [
-		^self mapChildren: {node expression. node defaultBlock} , (node cases collect: [:case | case value])
-			of: node using: transform build: [:c |
-				CSwitch expression: c first cases: (node cases collectWithIndex: [:case :i | case key -> (c at: i + 2)])
-					default: c second]].
-	(node isKindOf: CReturn) ifTrue: [
-		^self mapChildren: {node expression} of: node using: transform build: [:c |
-			CReturn expression: c first]].
-	(node isKindOf: CGoto) ifTrue: [
-		^self mapChildren: {node computed} of: node using: transform build: [:c |
-			CGoto computed: c first]].
-	^node
-!
-mapChildren: children of: node using: transform build: construct
-	| mapped |
-	mapped := nil.
-	children doWithIndex: [:child :i |
-		| replacement |
-		replacement := child ifNotNil: [transform value: child].
-		replacement ~~ child ifTrue: [
-			mapped ifNil: [mapped := children asArray copy].
-			mapped at: i put: replacement]].
-	^mapped ifNil: [node] ifNotNil: [construct value: mapped]
 ! !
