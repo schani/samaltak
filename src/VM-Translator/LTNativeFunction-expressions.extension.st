@@ -191,13 +191,13 @@ memoryOperandOf: aNode
 		base := aNode base.
 		index := aNode index.
 		scale := self pointerScale: base type.
+		direct := self indexedAddress: base index: index scale: scale materialize: true.
+		direct notNil ifTrue: [^direct].
 		offset := self scalarConstant: index.
 		offset notNil ifTrue: [
 			self expression: base.
 			^self displacedMemoryOperand: (self signedBits: offset * scale width: 64)].
 		(#(1 2 4 8) includes: scale) ifTrue: [
-			direct := self indexedAddress: base index: index scale: scale materialize: true.
-			direct notNil ifTrue: [^direct].
 			direct := self scaledVariableAddress: base index: index scale: scale.
 			direct notNil ifTrue: [^direct].
 			self operandsLeft: base right: index.
@@ -221,7 +221,10 @@ indexedAddress: baseNode index: indexNode scale: scale materialize: allowCode
 	 addition wraps before extension, so it cannot become a displacement."
 	| base index offset constant |
 	base := self expressionRegister: baseNode width: 8.
-	base isNil ifTrue: [^nil].
+	base isNil ifTrue: [
+		allowCode ifFalse: [^nil].
+		base := self fixedArrayAddress: baseNode.
+		base isNil ifTrue: [^nil]].
 	index := indexNode.
 	offset := 0.
 	[(index isKindOf: CBinary) and: [
@@ -237,21 +240,55 @@ indexedAddress: baseNode index: indexNode scale: scale materialize: allowCode
 	constant ifNotNil: [
 		offset := self signedBits: (offset + constant) * scale width: 64.
 		^(offset between: -16r80000000 and: 16r7FFFFFFF)
-			ifTrue: [offset printString , '(' , base , ')']
+			ifTrue: [offset printString , '(' , (self materializeIndexedBase: base) , ')']
 			ifFalse: [nil]].
 	^self indexedAddressIn: base index: index scale: scale offset: offset materialize: allowCode
 !
 indexedAddressIn: base index: index scale: scale offset: elements materialize: allowCode
-	| offset register |
-	(#(1 2 4 8) includes: scale) ifFalse: [^nil].
+	| offset register baseRegister shift sibScale |
 	offset := self signedBits: elements * scale width: 64.
 	(offset between: -16r80000000 and: 16r7FFFFFFF) ifFalse: [^nil].
+	((#(1 2 4 8) includes: scale) or: [allowCode]) ifFalse: [^nil].
 	register := self expressionRegister: index width: 8.
 	register ifNil: [
-		(allowCode and: [elements ~= 0 and: [index isPure]]) ifFalse: [^nil].
+		allowCode ifFalse: [^nil].
+		"A computed index with effects can change a local base. A fixed array's
+		 address cannot change and does not read its contents."
+		((base beginsWith: '%') and: [index isPure not]) ifTrue: [^nil].
 		self expression: index.
 		register := '%rax'].
-	^(offset = 0 ifTrue: [''] ifFalse: [offset printString]) , '(' , base , ',' , register , ',' , scale printString , ')'
+	sibScale := scale.
+	(#(1 2 4 8) includes: scale) ifFalse: [
+		self loadWordFrom: register into: '%rax'.
+		shift := self powerOfTwoShift: scale.
+		shift
+			ifNotNil: [self emit: 'shlq $' , shift printString , ', %rax']
+			ifNil: [
+				(scale between: 1 and: 16r7FFFFFFF)
+					ifTrue: [self emit: 'imulq $' , scale printString , ', %rax, %rax']
+					ifFalse: [
+						self moveExpressionConstant: scale into: '%rcx'.
+						self emit: 'imulq %rcx, %rax']].
+		register := '%rax'.
+		sibScale := 1].
+	baseRegister := self materializeIndexedBase: base.
+	^(offset = 0 ifTrue: [''] ifFalse: [offset printString]) ,
+		'(' , baseRegister , ',' , register , ',' , sibScale printString , ')'
+!
+fixedArrayAddress: aNode
+	| symbol |
+	(aNode class == CVarRef and: [aNode type isArray]) ifFalse: [^nil].
+	aNode isGlobalReference ifTrue: [
+		symbol := module directGlobalSymbolFor: aNode.
+		^symbol ifNotNil: [symbol , '(%rip)']].
+	"An array parameter is a mutable pointer, not an array in the frame."
+	(self variableType: aNode) isArray ifFalse: [^nil].
+	^self variableOperand: aNode
+!
+materializeIndexedBase: operand
+	(operand beginsWith: '%') ifTrue: [^operand].
+	self emit: 'leaq ' , operand , ', %rcx'.
+	^'%rcx'
 !
 registerMemoryOperandOf: aNode
 	"Select an address that needs no instructions and uses only allocated registers."
@@ -268,17 +305,30 @@ registerMemoryOperandOf: aNode
 	^nil
 !
 registerDereferenceOperand: pointer
-	| base offset |
+	| address base offset scale |
 	base := self expressionRegister: pointer width: 8.
 	base notNil ifTrue: [^'(' , base , ')'].
-	((pointer isKindOf: CBinary) and: [
-		(#('+' '-') includes: pointer operator) and: [pointer left type isPointerLike]]) ifFalse: [^nil].
-	base := self expressionRegister: pointer left width: 8.
+	address := pointer.
+	[(address isKindOf: CCast) and: [address type isPointer and: [
+		address operand type isPointerLike or: [
+			address operand type isInteger and: [address operand type size = 8]]]]] whileTrue: [
+		address := address operand].
+	((address isKindOf: CBinary) and: [(#('+' '-') includes: address operator)]) ifFalse: [^nil].
+	address left type isPointerLike
+		ifTrue: [
+			(address type isPointer and: [address right type isInteger]) ifFalse: [^nil].
+			scale := self pointerScale: address left type]
+		ifFalse: [
+			(address type isInteger and: [address type size = 8 and: [
+				address left type isInteger and: [address right type isInteger and: [
+				(self commonInteger: address left type with: address right type) size = 8]]]]) ifFalse: [^nil].
+			scale := 1].
+	base := self expressionRegister: address left width: 8.
 	base isNil ifTrue: [^nil].
-	offset := self scalarConstant: pointer right.
+	offset := self scalarConstant: address right.
 	offset isNil ifTrue: [^nil].
-	offset := offset * (self pointerScale: pointer left type).
-	pointer operator = '-' ifTrue: [offset := offset negated].
+	offset := offset * scale.
+	address operator = '-' ifTrue: [offset := offset negated].
 	offset := self signedBits: offset width: 64.
 	^(offset between: -16r80000000 and: 16r7FFFFFFF)
 		ifTrue: [offset printString , '(' , base , ')']
@@ -303,14 +353,12 @@ pointerScale: aType
 offsetPointer: base by: index subtract: subtract
 	| scale offset operand |
 	scale := self pointerScale: base type.
+	(self tryOffsetPointer: base by: index scale: scale subtract: subtract into: '%rax') ifTrue: [^self].
 	offset := self scalarConstant: index.
 	offset notNil ifTrue: [
 		offset := offset * scale.
 		subtract ifTrue: [offset := offset negated].
 		offset := self signedBits: offset width: 64.
-		(base class == CVarRef and: [offset ~= 0 and: [offset between: -16r80000000 and: 16r7FFFFFFF]]) ifTrue: [
-			operand := self registerOfVariable: base.
-			operand notNil ifTrue: [^self emit: 'leaq ' , offset printString , '(' , operand , '), %rax']].
 		self expression: base.
 		^self addAddressOffset: offset].
 	(subtract not and: [#(1 2 4 8) includes: scale]) ifTrue: [
@@ -318,6 +366,22 @@ offsetPointer: base by: index subtract: subtract
 		operand notNil ifTrue: [^self emit: 'leaq ' , operand , ', %rax']].
 	self operandsLeft: base right: index.
 	^self scalePointerIndex: scale subtract: subtract register: '%rcx'
+!
+tryOffsetPointer: base by: index scale: scale subtract: subtract into: destination
+	| operand offset register |
+	subtract ifFalse: [
+		operand := self indexedAddress: base index: index scale: scale materialize: true.
+		operand isNil ifTrue: [^false].
+		self emit: 'leaq ' , operand , ', ' , destination.
+		^true].
+	offset := self scalarConstant: index.
+	offset isNil ifTrue: [^false].
+	offset := self signedBits: (offset * scale) negated width: 64.
+	(offset between: -16r80000000 and: 16r7FFFFFFF) ifFalse: [^false].
+	register := self expressionRegister: base width: 8.
+	register isNil ifTrue: [^false].
+	self emit: 'leaq ' , offset printString , '(' , register , '), ' , destination.
+	^true
 !
 scalePointerIndex: aScale subtract: subtract register: index
 	(subtract and: [aScale = 1]) ifTrue: [^self emit: 'subq ' , index , ', %rax'].
@@ -403,6 +467,8 @@ expressionRegister: aNode width: width
 	target := aNode type.
 	(source isFloat or: [target isFloat]) ifTrue: [^nil].
 	(target isPointer or: [target isBool and: [source isBool]]) ifTrue: [
+		^self expressionRegister: aNode operand width: width].
+	(target isInteger and: [source isPointerLike and: [target size >= width]]) ifTrue: [
 		^self expressionRegister: aNode operand width: width].
 	(target isInteger and: [source isInteger or: [source isBool]]) ifFalse: [^nil].
 	(target size >= width or: [source isBool or: [
@@ -577,6 +643,11 @@ tryMoveToRegister: aNode
 	source notNil ifTrue: [
 		source = dest ifFalse: [self emit: 'movq ' , source , ', ' , dest].
 		^true].
+	(right class == CBinary and: [
+		right type isPointer and: [right left type isPointerLike and: [right right type isInteger and: [
+			(#('+' '-') includes: right operator)]]]]) ifTrue: [
+		(self tryOffsetPointer: right left by: right right scale: (self pointerScale: right left type)
+			subtract: right operator = '-' into: dest) ifTrue: [^true]].
 	((right isKindOf: CIndex) or: [(right isKindOf: CMember) or: [
 		(right isKindOf: CUnary) and: [right operator = '*']]]) ifFalse: [^false].
 	storage := self storageTypeOfExpression: right.

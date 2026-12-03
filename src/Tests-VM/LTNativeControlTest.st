@@ -340,3 +340,55 @@ testUnresolvedDeadJumpIsNotHidden
 		#()}].
 	self assert: (assembly includesSubstring: 'jmp .Llt.fn.lt_dispatch_probe.label.missing')
 ! !
+
+VMModule subclass: #LTNativeAddressFixture
+	instanceVariableNames: 'slots'
+	classVariableNames: ''
+	package: 'Tests-VM'!
+
+!LTNativeAddressFixture class methodsFor: 'declaring'!
+declarations
+	^#((slots 'uint64_t[8]'))
+! !
+
+!LTNativeAddressFixture methodsFor: 'probes'!
+loadSlot: key
+	<export>
+	<var: #key type: 'uint64_t'>
+	<returns: 'uint64_t'>
+	^slots at: (key bitAnd: 7)
+!
+previousSlot: p distance: distance
+	<export>
+	<var: #p type: 'uint64_t *'>
+	<var: #distance type: 'int32_t'>
+	<returns: 'uint64_t'>
+	^p at: distance negated
+!
+nextSlot: p
+	<export>
+	<var: #p type: 'uint64_t *'>
+	<returns: 'uint64_t'>
+	| cursor |
+	cursor := p + 1.
+	^cursor value bitXor: (cursor at: 1)
+!
+slotAtByteAddress: address
+	<export>
+	<var: #address type: 'uintptr_t'>
+	<returns: 'uint64_t'>
+	^(self cCoerce: address + 8 to: 'uint64_t *') value
+! !
+
+!LTNativeControlTest methodsFor: 'tests'!
+testIndexedAddressSelection
+	| translator assembly |
+	translator := VMTranslator modules: {LTNativeAddressFixture} header: 'address'.
+	translator setArch: #x86_64; setOS: #linux.
+	assembly := translator nativeAssembly.
+	self assert: (assembly includesSubstring: 'leaq slots(%rip), %rcx').
+	self assert: (assembly includesSubstring: 'movq (%rcx,%rax,8), %rax').
+	self assert: (assembly includesSubstring: 'movq (%rdi,%rax,8), %rax').
+	self assert: (assembly includesSubstring: 'leaq 8(%rdi), %rdi').
+	self assert: (assembly includesSubstring: 'movq 8(%rdi), %rax')
+! !
