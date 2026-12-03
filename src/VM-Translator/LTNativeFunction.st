@@ -1,5 +1,5 @@
 Object subclass: #LTNativeFunction
-	instanceVariableNames: 'module function stream prefix labelCounter returnLabel breakLabel entryGuard types locations parameters incomingLocations weights addressed staticTables hasCalls savedRegisters localBytes frameBytes temporaryBytes maximumTemporaryBytes'
+	instanceVariableNames: 'module function stream prefix labelCounter returnLabel breakLabel entryGuard types locations parameters incomingLocations weights addressed staticTables hasCalls savedRegisters localBytes frameBytes temporaryBytes maximumTemporaryBytes callerHomes callerSites callerSlots'
 	classVariableNames: ''
 	package: 'VM-Translator'!
 
@@ -92,7 +92,8 @@ allocate: aTCFunction coldNames: coldNames
 	coldNames do: [:name | weights at: name put: 0].
 	names := parameters , ((declarations reject: [:d | d isStatic]) collect: [:d | d name]).
 	self allocateRegistersFor: names body: body tables: tables.
-	self allocateSpillsFor: names
+	self allocateSpillsFor: names.
+	self allocateCallerSlots
 !
 prepareStorage: declarations
 	types := Dictionary new.
@@ -100,6 +101,9 @@ prepareStorage: declarations
 	weights := Dictionary new.
 	addressed := Set new.
 	hasCalls := false.
+	callerHomes := nil.
+	callerSites := nil.
+	callerSlots := nil.
 	staticTables := OrderedCollection new.
 	parameters := self parameterNames.
 	parameters with: function functionType parameterTypes do: [:n :declared |
@@ -116,7 +120,7 @@ prepareStorage: declarations
 				types at: d name put: d type]]
 !
 allocateRegistersFor: names body: body tables: tables
-	| order ranked registers allocation homes |
+	| order ranked registers allocation homes spills promotion |
 	order := Dictionary new.
 	names doWithIndex: [:n :i | order at: n put: i].
 	ranked := (names select: [:n |
@@ -132,7 +136,28 @@ allocateRegistersFor: names body: body tables: tables
 		registers: registers dispatchTables: tables.
 	allocation keysAndValuesDo: [:n :r | locations at: n put: r].
 	homes := allocation values asSet.
-	savedRegisters := self nonvolatileRegisters select: [:r | homes includes: r]
+	savedRegisters := self nonvolatileRegisters select: [:r | homes includes: r].
+	hasCalls ifFalse: [^self].
+	spills := ranked reject: [:n | (locations includesKey: n) or: [(weights at: n) < 4]].
+	spills isEmpty ifTrue: [^self].
+	promotion := LTNativeAllocation new
+		promote: spills body: body parameters: parameters incoming: incomingLocations
+		dispatchTables: tables registers: self volatileHomeRegisters clobber: [:callee | self mayCall: callee].
+	promotion first isEmpty ifTrue: [^self].
+	callerHomes := promotion first.
+	callerSites := promotion second.
+	callerHomes keysAndValuesDo: [:n :r | locations at: n put: r]
+!
+volatileHomeRegisters
+	^#('%rdi' '%rsi' '%r8' '%r9')
+!
+allocateCallerSlots
+	callerHomes ifNil: [^self].
+	callerSlots := Dictionary new.
+	self volatileHomeRegisters do: [:r |
+		(callerHomes values includes: r) ifTrue: [
+			localBytes := self roundUp: localBytes + 8 to: 8.
+			callerSlots at: r put: '-' , localBytes printString , '(%rbp)']]
 !
 canAllocateRegisterFor: type
 	| base |
@@ -252,6 +277,7 @@ mayCall: callee
 	^(module signatureFor: callee) notNil and: [library ~~ Sse2]
 !
 loadParameters
+	| displaced |
 	"Save displaced register arguments before overwriting incoming registers."
 	parameters doWithIndex: [:n :i |
 		| loc source t |
@@ -262,18 +288,39 @@ loadParameters
 			t isFloat
 				ifTrue: [self moveFloat: t from: source to: loc]
 				ifFalse: [self storeType: t from: source to: loc]]].
+	displaced := self saveOverwrittenParameterSources.
 	parameters doWithIndex: [:n :i |
 		| loc source t |
 		loc := locations at: n ifAbsent: [nil].
 		(loc notNil and: [loc beginsWith: '%']) ifTrue: [
 			t := types at: n.
 			source := incomingLocations at: i.
+			displaced ifNotNil: [source := displaced at: source ifAbsent: [source]].
 			source isInteger ifTrue: [source := self incomingStackArgument: source].
 			(source beginsWith: '%xmm') ifTrue: [
 				self moveFloat: t from: source to: '%rax'.
 				source := '%rax'].
 			self loadType: t from: source into: loc]]
 !
+saveOverwrittenParameterSources
+	| displaced written |
+	callerSlots ifNil: [^nil].
+	displaced := Dictionary new.
+	written := Set new.
+	parameters doWithIndex: [:n :i |
+		| loc source |
+		loc := locations at: n ifAbsent: [nil].
+		source := incomingLocations at: i.
+		(loc notNil and: [loc beginsWith: '%']) ifTrue: [
+			(written includes: source) ifTrue: [
+				| slot |
+				slot := callerSlots at: source.
+				displaced at: source put: slot.
+				self emit: 'movq ' , source , ', ' , slot].
+			(callerSlots includesKey: loc) ifTrue: [written add: loc]]].
+	^displaced
+!
+
 argumentRegisters
 	^#('%rdi' '%rsi' '%rdx' '%rcx' '%r8' '%r9')
 !
@@ -490,7 +537,10 @@ checkABI: aCFunctionType
 	(abi isNil or: [abi = 'sysv_abi']) ifFalse: [self error: 'unsupported native calling convention ' , abi]
 !
 call: aCCall
-	| callee args signature argumentTypes placement stackBytes |
+	^self call: aCCall preservingAt: aCCall
+!
+call: aCCall preservingAt: site
+	| callee args signature argumentTypes placement stackBytes preserved |
 	(self emitIntrinsic: aCCall) ifTrue: [^self].
 	(self vectorIntrinsic: aCCall) ifTrue: [^self].
 	callee := aCCall function.
@@ -505,7 +555,11 @@ call: aCCall
 	callee isString ifFalse: [
 		self expression: callee.
 		self pushRax].
-	self stageArguments: args types: argumentTypes into: placement.
+	preserved := callerSites isNil ifTrue: [#()] ifFalse: [
+		| live |
+		live := callerSites at: site ifAbsent: [self error: 'untracked caller-save site'].
+		self volatileHomeRegisters select: [:r | live includes: r]].
+	self stageArguments: args types: argumentTypes into: placement preserving: preserved.
 	stackBytes := self outgoingStackBytes: placement.
 	stackBytes > 0 ifTrue: [self emit: 'subq $' , stackBytes printString , ', %rsp'].
 	2 to: args size do: [:i | self popArgument: (argumentTypes at: i) into: (placement at: i)].
@@ -515,6 +569,7 @@ call: aCCall
 		ifTrue: [self emitDirectCall: aCCall]
 		ifFalse: [self emit: 'call *%r11'].
 	stackBytes > 0 ifTrue: [self emit: 'addq $' , stackBytes printString , ', %rsp'].
+	preserved do: [:r | self emit: 'movq ' , (callerSlots at: r) , ', ' , r].
 	self readCallResult: aCCall type
 !
 signatureForCall: callee
@@ -528,18 +583,22 @@ signatureForCall: callee
 		ifTrue: ['cannot call native data symbol ' , callee]
 		ifFalse: ['undeclared native function ' , callee])
 !
-stageArguments: args types: types into: placement
+stageArguments: args types: types into: placement preserving: preserved
 	| first |
-	args isEmpty ifTrue: [^self].
+	args isEmpty ifTrue: [^self saveCallerRegisters: preserved].
 	args size to: 2 by: -1 do: [:i |
 		self argumentValue: (args at: i) as: (types at: i).
 		self pushRax].
 	"The first scalar argument always gets a register."
 	self argumentValue: args first as: types first.
+	self saveCallerRegisters: preserved.
 	first := placement first.
 	(first beginsWith: '%xmm')
 		ifTrue: [self moveFloat: types first from: '%rax' to: first]
 		ifFalse: [self emit: 'movq %rax, ' , first]
+!
+saveCallerRegisters: registers
+	registers do: [:r | self emit: 'movq ' , r , ', ' , (callerSlots at: r)]
 !
 callArgumentTypes: args signature: signature
 	| fixed types variadic |

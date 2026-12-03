@@ -57,6 +57,20 @@ compile -o "$tmp/abi.o" LowtalkNativeABISample
 cc -o "$tmp/abi" "$tmp/abi.o" "$probe"
 check_output abi
 
+caller_save=$PWD/tests/vm/lowtalk_native_caller_save
+compile --load "$caller_save.st" -S -o "$tmp/caller-save.s" LowtalkNativeCallerSaveProbe
+# Require a caller-save reload (after outgoing stack cleanup if present).
+awk '
+    $1 == "call" { call = $2; next }
+    $1 == "addq" && $3 == "%rsp" { next }
+    call && /movq -[0-9]+\(%rbp\), %r(di|si|8|9)$/ { restored[call] = 1; next }
+    { call = "" }
+    END { exit !(restored["cv_smash"] && restored["cv_four"] && restored["*%r11"] &&
+                 restored["cv_mixed"] && restored["__sched_cpucount"]) }
+' "$tmp/caller-save.s" || { echo "caller-save reloads missing" >&2; exit 1; }
+cc -O2 -o "$tmp/caller-save" "$tmp/caller-save.s" "$caller_save.c" "$caller_save.S"
+"$tmp/caller-save"
+
 if compile -o "$tmp/external.o" LowtalkNativeABIExternalAccess >"$tmp/layout.log" 2>&1; then
     echo "lowtalk_native_abi: accepted an unknown external struct layout" >&2
     exit 1

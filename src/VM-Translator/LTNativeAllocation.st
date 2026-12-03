@@ -1,5 +1,5 @@
 Object subclass: #LTNativeAllocation
-	instanceVariableNames: 'indices starts ends uses excluded events predecessors current labels jumps tables dispatches breaks unknown effects'
+	instanceVariableNames: 'indices starts ends uses excluded events predecessors current labels jumps tables dispatches breaks unknown effects clobber callSites liveCalls references loopReads frequency depth'
 	classVariableNames: ''
 	package: 'VM-Translator'!
 
@@ -26,6 +26,8 @@ allocate: names body: body parameters: parameters incoming: incoming registers: 
 	declarations do: [:d | tables at: d name put: d initializer labels].
 	unknown := false.
 	effects := 0.
+	frequency := 16.
+	depth := 0.
 	self point: 0.
 	self statement: body.
 	self resolveJumps.
@@ -75,6 +77,54 @@ slotFor: index in: active
 		(other > index and: [worst isNil or: [other > (active at: worst)]]) ifTrue: [worst := slot]].
 	^worst
 !
+promote: names body: body parameters: parameters incoming: incoming dispatchTables: tables registers: registers clobber: predicate
+	"Keep baseline homes. Admit hot spills only when their estimated accesses
+	 exceed the load and store at each point where the value crosses a call."
+	| candidates assignment occupants preserves cost |
+	clobber := predicate.
+	callSites := IdentityDictionary new.
+	liveCalls := Array new: names size.
+	references := Array new: names size withAll: 0.
+	loopReads := Array new: names size withAll: 0.
+	self allocate: names body: body parameters: parameters incoming: incoming registers: #() dispatchTables: tables.
+	assignment := Dictionary new.
+	preserves := IdentityDictionary new.
+	unknown ifTrue: [^{assignment. preserves}].
+	cost := Array new: names size.
+	names doWithIndex: [:n :i |
+		| calls score |
+		calls := liveCalls at: i.
+		score := references at: i.
+		calls ifNotNil: [
+			calls do: [:site | score := score - ((callSites at: site) * 2)]].
+		cost at: i put: score].
+	candidates := ((1 to: names size) select: [:i |
+		(excluded at: i) isNil and: [(ends at: i) notNil and: [
+			(loopReads at: i) >= 2 and: [(cost at: i) >= 32]]]]) asArray.
+	candidates sort: [:a :b | (cost at: a) = (cost at: b) ifTrue: [a < b] ifFalse: [(cost at: a) > (cost at: b)]].
+	occupants := registers collect: [:r | OrderedCollection new].
+	candidates do: [:i |
+		| preferred slot name |
+		name := names at: i.
+		preferred := parameters indexOf: name.
+		preferred := preferred > 0 ifTrue: [registers indexOf: (incoming at: preferred)] ifFalse: [0].
+		slot := (preferred > 0 and: [self canFit: i in: (occupants at: preferred)])
+			ifTrue: [preferred]
+			ifFalse: [(1 to: registers size) detect: [:r | self canFit: i in: (occupants at: r)] ifNone: [0]].
+		slot > 0 ifTrue: [
+			| register |
+			register := registers at: slot.
+			(occupants at: slot) add: i.
+			assignment at: name put: register.
+			(liveCalls at: i) ifNotNil: [:calls |
+				calls do: [:site | (preserves at: site ifAbsentPut: [Set new]) add: register]]]].
+	callSites keysDo: [:site | preserves at: site ifAbsentPut: [#()]].
+	^{assignment. preserves}
+!
+canFit: index in: occupants
+	^occupants noneSatisfy: [:i |
+		(ends at: i) >= (starts at: index) and: [(ends at: index) >= (starts at: i)]]
+!
 extendIntervals
 	| seen pending |
 	seen := Array new: events size.
@@ -85,7 +135,7 @@ extendIntervals
 			[pending isEmpty] whileFalse: [pending removeLast]]]
 !
 extendInterval: index from: reads seen: seen pending: pending
-	| first last budget point pred |
+	| first last budget point pred event calls |
 	first := starts at: index.
 	last := ends at: index.
 	"Propagate each use backward to its reaching definitions. Bound work by the
@@ -98,7 +148,11 @@ extendInterval: index from: reads seen: seen pending: pending
 			seen at: point put: index.
 			first := first min: point.
 			last := last max: point.
-			(events at: point) = index negated ifFalse: [
+			event := events at: point.
+			(clobber notNil and: [event isKindOf: CCall]) ifTrue: [
+				calls ifNil: [calls := IdentitySet new. liveCalls at: index put: calls].
+				calls add: event].
+			event = index negated ifFalse: [
 				pred := predecessors at: point.
 				pred isInteger
 					ifTrue: [
@@ -109,6 +163,8 @@ extendInterval: index from: reads seen: seen pending: pending
 						budget := budget - pred size.
 						budget >= 0 ifTrue: [pending addAll: pred]].
 				budget < 0 ifTrue: [
+					"The interval can widen, but there is no proven save set."
+					clobber ifNotNil: [excluded at: index put: true].
 					first := 1.
 					last := events size.
 					starts at: index put: first.
@@ -181,6 +237,9 @@ variable: aVar definition: isDefinition
 	self point: (isDefinition ifTrue: [i negated] ifFalse: [i]).
 	(starts at: i) ifNil: [starts at: i put: current].
 	ends at: i put: current.
+	clobber ifNotNil: [
+		references at: i put: (references at: i) + frequency.
+		(depth > 0 and: [isDefinition not]) ifTrue: [loopReads at: i put: (loopReads at: i) + 1]].
 	isDefinition
 		ifTrue: [effects := effects + 1]
 		ifFalse: [
@@ -190,13 +249,20 @@ variable: aVar definition: isDefinition
 ! !
 
 !LTNativeAllocation methodsFor: 'statements'!
+alternative: block
+	| old |
+	old := frequency.
+	frequency := (frequency // 2) max: 1.
+	block value.
+	frequency := old
+!
 statement: node
 	node ifNil: [^self].
 	(node isKindOf: CBlock) ifTrue: [^node statements do: [:s | self statement: s]].
 	(node isKindOf: CExprStatement) ifTrue: [^self expression: node expression].
 	(node isKindOf: CIf) ifTrue: [
 		self expression: node condition.
-		^self branchThen: node thenBlock else: node elseBlock].
+		^self alternative: [self branchThen: node thenBlock else: node elseBlock]].
 	(node isKindOf: CFor) ifTrue: [
 		self expression: node init.
 		^self loop: node body condition: node condition step: node step].
@@ -239,7 +305,10 @@ branchThen: thenBlock else: elseBlock
 	self merge: first
 !
 loop: body condition: condition step: step
-	| top test oldBreaks |
+	| top test oldBreaks oldFrequency |
+	oldFrequency := frequency.
+	frequency := frequency * 4 min: 4096.
+	depth := depth + 1.
 	effects := effects + 1.
 	top := self point: 0.
 	self expression: condition.
@@ -253,6 +322,8 @@ loop: body condition: condition step: step
 		ifTrue: [body endsControlFlow ifTrue: [current] ifFalse: [0]]
 		ifFalse: [test].
 	self mergeAll: breaks.
+	depth := depth - 1.
+	frequency := oldFrequency.
 	breaks := oldBreaks
 !
 switch: node
@@ -308,10 +379,10 @@ expression: node
 	(node isKindOf: CConditional) ifTrue: [
 		self expression: node condition.
 		fork := current.
-		self expression: node trueExpression.
+		self alternative: [self expression: node trueExpression].
 		other := current.
 		current := fork.
-		self expression: node falseExpression.
+		self alternative: [self expression: node falseExpression].
 		^self merge: other].
 	(node isKindOf: CStatementExpr) ifTrue: [
 		self statement: node block.
@@ -329,7 +400,7 @@ binary: node
 	(#('&&' '||') includes: op) ifTrue: [
 		self expression: left.
 		short := current.
-		self expression: right.
+		self alternative: [self expression: right].
 		^self merge: short].
 	^self operands: left and: right
 !
@@ -383,10 +454,11 @@ address: node
 		^self address: node base]
 !
 call: node
-	| function args before fork regions entry |
+	| function args before fork regions entry actual |
 	function := node function.
 	args := node arguments.
-	(function isString and: [args size <= 1]) ifTrue: [
+	actual := clobber notNil and: [clobber value: function].
+	(actual not and: [function isString and: [args size <= 1]]) ifTrue: [
 		args isEmpty ifTrue: [^self].
 		"Single-operand intrinsics may skip evaluation as well."
 		^self unordered: [self expression: args first] and: []].
@@ -400,9 +472,13 @@ call: node
 		entry := self point: 0.
 		self expression: arg.
 		regions add: entry -> current].
-	effects = before ifTrue: [^self].
-	regions do: [:region |
-		region key = fork ifFalse: [self addPredecessor: fork to: region key].
-		self addPredecessor: region value to: fork].
-	self merge: fork
+	effects = before ifFalse: [
+		regions do: [:region |
+			region key = fork ifFalse: [self addPredecessor: fork to: region key].
+			self addPredecessor: region value to: fork].
+		self merge: fork].
+	actual ifTrue: [
+		callSites at: node put: (callSites at: node ifAbsent: [0]) + frequency.
+		self point: node.
+		effects := effects + 1]
 ! !

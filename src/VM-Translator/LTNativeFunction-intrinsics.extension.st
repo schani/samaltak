@@ -56,7 +56,7 @@ intrinsicCPUCount: aCCall
 	| registry bytes |
 	registry := CTypeRegistry default.
 	bytes := CSizeOf operandType: (registry at: 'cpu_set_t') type: (registry at: 'size_t').
-	self call: (CCall function: '__sched_cpucount' arguments: (Array with: bytes with: aCCall arguments first) type: aCCall type)
+	self call: (CCall function: '__sched_cpucount' arguments: (Array with: bytes with: aCCall arguments first) type: aCCall type) preservingAt: aCCall
 !
 intrinsicMul64: args
 	self intrinsicOperands: args into: #('%rax' '%rdx' '%rcx' '%r11' '%r10').
