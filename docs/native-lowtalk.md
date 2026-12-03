@@ -67,20 +67,20 @@ CC=gcc python3 tests/vm/native_lowtalk_test.py build/samaltak.image vm/build/sam
 CC=gcc python3 tests/vm/native_lowtalk_byte_search_test.py build/samaltak.image vm/build/samaltak --size-only
 ```
 
-Both comparisons measured native compiler `1ff516e` on AMD EPYC 7B13 against GCC 12.2.0.
+Both comparisons measured native compiler `3a52865` on AMD EPYC 7B13 against GCC 12.2.0.
 
 Both module runs used 11 alternating pairs on CPU 0 with C `-O2`. The gate fails a workload if its native median exceeds 1.05 times its C median. Six of eight workloads passed both runs. Scalar hit and vector tail hit missed both.
 
 | Workload | Native CPU time vs C, run 1 | Run 2 |
 | --- | ---: | ---: |
-| mix | +0.1% | -0.0% |
-| partition | +2.3% | +2.2% |
-| tree | +2.0% | +1.5% |
-| `ByteSearch` scalar hit | +38.0% | +38.2% |
-| vector tail hit | +19.2% | +18.2% |
-| long miss | -12.8% | -14.3% |
-| false candidates | +3.2% | +4.6% |
-| short middle | -26.9% | -28.8% |
+| mix | +0.0% | +0.1% |
+| partition | +2.2% | +2.2% |
+| tree | +1.8% | +1.5% |
+| `ByteSearch` scalar hit | +37.9% | +38.1% |
+| vector tail hit | +20.7% | +20.1% |
+| long miss | -13.7% | -13.3% |
+| false candidates | +4.6% | +4.6% |
+| short middle | -25.2% | -28.8% |
 
 ### Whole-VM comparison
 
@@ -100,11 +100,11 @@ The full headless comparison (not mixed) used five alternating pairs per mode on
 
 | Mode (median CPU ms, C / native) | Warm Storage | Warm Richards | Cold methods | Whole process |
 | --- | ---: | ---: | ---: | ---: |
-| Interpreter | 78.67 / 155.25 | 92.98 / 157.75 | 0.43 / 0.71 | 348.66 / 600.12 |
-| Baseline JIT | 21.69 / 21.78 | 18.41 / 18.49 | 3.24 / 5.36 | 137.26 / 163.22 |
-| Eager optimizing JIT | 15.90 / 16.65 | 18.41 / 19.11 | 15.11 / 26.21 | 233.40 / 343.71 |
+| Interpreter | 80.25 / 148.91 | 94.83 / 158.02 | 0.37 / 0.68 | 351.21 / 581.74 |
+| Baseline JIT | 21.65 / 21.38 | 18.58 / 18.20 | 3.15 / 5.59 | 138.40 / 183.42 |
+| Eager optimizing JIT | 15.88 / 16.87 | 19.15 / 19.15 | 14.27 / 25.38 | 228.59 / 362.57 |
 
-Warm Storage and Richards passed in both JIT modes. All three interpreter phases and cold methods under both JITs missed the 5% gate; whole-VM parity was not reached.
+Warm Richards passed in both JIT modes, as did warm Storage under baseline JIT. The other six phases missed the speed gate.
 
 ### Code-size metric
 
@@ -115,12 +115,12 @@ python3 vm/tests/bench/native-headless.py --size-only vm/build/headless-c/samalt
 python3 tests/vm/native_code_size_test.py
 ```
 
-Size for native compiler `1ff516e` against GCC 12.2.0 (bytes, GCC / native):
+Size for native compiler `3a52865` against GCC 12.2.0 (bytes, GCC / native):
 
 | Comparison | Executable sections | Change | `.text` | Stripped file |
 | --- | ---: | ---: | ---: | ---: |
 | Kernels object | 2,932 / 3,330 | +13.57% | 2,932 / 3,330 | 3,880 / 3,824 |
 | ByteSearch object | 880 / 1,092 | +24.09% | 880 / 1,092 | 1,664 / 1,584 |
-| Headless VM | 1,300,904 / 3,638,699 | +179.71% | 1,299,776 / 3,637,531 | 1,411,296 / 3,696,648 |
+| Headless VM | 1,300,904 / 2,633,915 | +102.47% | 1,299,776 / 2,632,747 | 1,411,296 / 2,693,128 |
 
 None met the code-size limit.
