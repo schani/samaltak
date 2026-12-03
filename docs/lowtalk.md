@@ -3,7 +3,7 @@
 The VM (object memory, GC, interpreter, scheduler, primitives, image I/O) and the platform layer are written in *Lowtalk*, a subset of Smalltalk that is also plain Smalltalk:
 
 - **Running it directly is the simulator.** Lowtalk classes are ordinary classes in the image. A `VMSimulation` instantiates the modules over a `SimulatedMemory` and runs them, so the VM can be stepped in the debugger, profiled and tested without a C compiler.
-- **`VMTranslator` turns it into C** (`vm/gen/`, checked in). The C build compiles only generated code.
+- **`VMTranslator` turns it into C** (`vm/gen/`, checked in). The C build compiles only generated code. See [Native Lowtalk](native-lowtalk.md) for the x86-64 Linux backend.
 
 **Smalltalk in Smalltalk.** The VM Simulator tool (World menu) boots a guest image in a Process of this image. **Run** builds and boots the mini kernel (`vm/tests/mini`), which prints `Smalltalk vmBanner` once a second. Edit `VMMain>>banner` in the System Browser and save; the next line shows the change. The tool also reports the simulated bytecode count and rate.
 
