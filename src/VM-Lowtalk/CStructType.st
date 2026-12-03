@@ -1,5 +1,5 @@
 CType subclass: #CStructType
-	instanceVariableNames: 'structClass fields size alignment bySelector'
+	instanceVariableNames: 'structClass registry fields size alignment bySelector targetLayouts'
 	classVariableNames: ''
 	package: 'VM-Lowtalk'!
 
@@ -14,17 +14,11 @@ forClass: aStructClass registry: aRegistry
 setClass: aStructClass registry: aRegistry
 	structClass := aStructClass.
 	name := aStructClass cName.
-	fields := nil.
-	aRegistry at: name put: self.
-	self registry: aRegistry
-!
-registry: aRegistry
-	"Fields are resolved lazily: a struct may point to itself or to structs declared later."
-	fields := #lazy -> aRegistry
+	registry := aRegistry.
+	registry at: name put: self
 !
 layout
-	| registry offset maxAlign list |
-	registry := fields value.
+	| offset maxAlign list |
 	list := OrderedCollection new.
 	offset := 0.
 	maxAlign := 1.
@@ -54,12 +48,20 @@ align: anInteger to: anAlignment
 	^anInteger + anAlignment - 1 // anAlignment * anAlignment
 !
 ensureLayout
-	(fields isNil or: [fields isArray not]) ifTrue: [self layout]
+	"Fields are resolved lazily: a struct may point to itself or to structs declared later."
+	fields isNil ifTrue: [self layout]
 ! !
 
 !CStructType methodsFor: 'accessing'!
 structClass
 	^structClass
+!
+registry
+	^registry
+!
+layoutFor: aTarget ifAbsentPut: aBlock
+	targetLayouts isNil ifTrue: [targetLayouts := IdentityDictionary new].
+	^targetLayouts at: aTarget ifAbsentPut: aBlock
 !
 fields
 	self ensureLayout.

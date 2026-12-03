@@ -1,0 +1,36 @@
+!VMTranslator methodsFor: 'native assembly'!
+nativeAssembly
+	"Answer one GNU assembly file targeting x86-64 Linux."
+	^(self nativeModuleForModules: moduleClasses) assemblyWithPrimitiveTable
+!
+nativeAssemblyForModules: aCollection
+	"Emit only these module classes; type the whole translation so the other modules can link from C."
+	^(self nativeModuleForModules: aCollection) assembly
+!
+nativeModuleForModules: aCollection
+	| native selected cFunctions |
+	((arch notNil and: [arch ~= #x86_64]) or: [os notNil and: [os ~= #linux]]) ifTrue: [
+		^self error: 'native assembly targets x86-64 Linux only'].
+	selected := IdentitySet withAll: aCollection.
+	(selected isEmpty or: [selected size ~= aCollection size]) ifTrue: [
+		^self error: 'native assembly requires distinct module classes'].
+	selected do: [:c |
+		(moduleClasses identityIncludes: c) ifFalse: [self error: 'not a module in this translation: ' , c name].
+		((c targetOS notNil and: [c targetOS ~= #linux]) or: [c targetArch notNil and: [c targetArch ~= #x86_64]]) ifTrue: [
+			self error: c name , ': native assembly targets x86-64 Linux only']].
+	native := self class modules: moduleClasses header: headerName.
+	os notNil ifTrue: [native setOS: os].
+	native setArch: #x86_64.
+	cFunctions := native prepareTypedFunctions.
+	^LTNativeModule new
+		setFunctions: cFunctions modules: native translatedModules selected: selected translator: native
+!
+noteReferencedExtern: aTExtern
+	referencedExterns ifNotNil: [referencedExterns add: aTExtern]
+!
+referencedExterns
+	^referencedExterns
+!
+approvedFFIRows
+	^approvedFFI
+! !

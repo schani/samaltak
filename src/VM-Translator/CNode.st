@@ -165,7 +165,7 @@ printStringLiteral: aString on: aStream
 ! !
 
 CExpr subclass: #CVarRef
-	instanceVariableNames: 'name'
+	instanceVariableNames: 'name globalReference'
 	classVariableNames: ''
 	package: 'VM-Translator'!
 
@@ -183,6 +183,18 @@ name
 ! !
 
 !CVarRef methodsFor: 'testing'!
+beGlobalReference
+	globalReference := true
+!
+globalReference: aTGlobal
+	globalReference := aTGlobal
+!
+globalReference
+	^globalReference
+!
+isGlobalReference
+	^globalReference notNil
+!
 isPure
 	^true
 !
@@ -426,6 +438,12 @@ base: aCExpr index: bCExpr type: aCType
 setBase: aCExpr index: bCExpr
 	base := aCExpr.
 	index := bCExpr
+!
+base
+	^base
+!
+index
+	^index
 ! !
 
 !CIndex methodsFor: 'testing'!
@@ -459,6 +477,15 @@ setBase: aCExpr field: aString arrow: aBoolean
 	base := aCExpr.
 	field := aString.
 	arrow := aBoolean
+!
+base
+	^base
+!
+field
+	^field
+!
+isArrow
+	^arrow
 ! !
 
 !CMember methodsFor: 'testing'!
@@ -525,6 +552,12 @@ block: aCBlock result: aCExprOrNil type: aCType
 setBlock: aCBlock result: aCExprOrNil
 	block := aCBlock.
 	result := aCExprOrNil
+!
+block
+	^block
+!
+result
+	^result
 ! !
 
 !CStatementExpr methodsFor: 'printing'!
@@ -554,6 +587,9 @@ label: aString
 !CLabelAddress methodsFor: 'accessing'!
 setLabel: aString
 	label := aString
+!
+targetLabel
+	^label
 ! !
 
 !CLabelAddress methodsFor: 'testing'!
@@ -687,13 +723,23 @@ type
 !
 initializer: aString
 	initializer := aString
+!
+initializer
+	^initializer
+!
+isStatic
+	^isStatic
 ! !
 
 !CDeclaration methodsFor: 'printing'!
 printCOn: aStream indent: anInteger
 	isStatic ifTrue: [aStream nextPutAll: 'static '].
 	aStream nextPutAll: (type declare: name).
-	initializer isNil ifFalse: [aStream nextPutAll: ' = '; nextPutAll: initializer].
+	initializer isNil ifFalse: [
+		aStream nextPutAll: ' = '.
+		initializer isString
+			ifTrue: [aStream nextPutAll: initializer]
+			ifFalse: [initializer printCOn: aStream indent: anInteger]].
 	aStream nextPut: $;
 ! !
 
@@ -712,6 +758,15 @@ setCondition: aCExpr then: aCBlock else: bCBlockOrNil
 	condition := aCExpr.
 	thenBlock := aCBlock.
 	elseBlock := bCBlockOrNil
+!
+condition
+	^condition
+!
+thenBlock
+	^thenBlock
+!
+elseBlock
+	^elseBlock
 ! !
 
 !CIf methodsFor: 'testing'!
@@ -746,6 +801,12 @@ condition: aCExprOrNil body: aCBlock
 setCondition: aCExprOrNil body: aCBlock
 	condition := aCExprOrNil.
 	body := aCBlock
+!
+condition
+	^condition
+!
+body
+	^body
 ! !
 
 !CWhile methodsFor: 'testing'!
@@ -791,6 +852,18 @@ setInit: aCExpr condition: bCExpr step: cCExpr body: aCBlock
 	condition := bCExpr.
 	step := cCExpr.
 	body := aCBlock
+!
+init
+	^init
+!
+condition
+	^condition
+!
+step
+	^step
+!
+body
+	^body
 ! !
 
 !CFor methodsFor: 'printing'!
@@ -829,6 +902,15 @@ setExpression: aCExpr cases: anArray default: aCBlockOrNil
 	expression := aCExpr.
 	cases := anArray.
 	defaultBlock := aCBlockOrNil
+!
+expression
+	^expression
+!
+cases
+	^cases
+!
+defaultBlock
+	^defaultBlock
 ! !
 
 !CSwitch methodsFor: 'testing'!
@@ -875,6 +957,9 @@ expression: aCExprOrNil
 !CReturn methodsFor: 'accessing'!
 setExpression: aCExprOrNil
 	expression := aCExprOrNil
+!
+expression
+	^expression
 ! !
 
 !CReturn methodsFor: 'testing'!
@@ -912,6 +997,9 @@ setLabel: aString computed: aCExpr
 !
 label
 	^label
+!
+computed
+	^computed
 ! !
 
 !CGoto methodsFor: 'testing'!

@@ -17,6 +17,9 @@ While a video is recorded (workClockStart:semaphore:) my clock is the work clock
 
 !Scheduler class methodsFor: 'declaring'!
 cPreamble
+	^self cycleCounterPreamble
+!
+cycleCounterPreamble
 	"CycleCounter's counter. x86-64: the time-stamp counter. arm64: the virtual counter, cntvct_el0, which Linux and macOS let user code read (not tested here: obviously the architected register, nothing more). Elsewhere: the monotonic clock in ns."
 	^'#if defined(__x86_64__) || defined(__aarch64__)
 #else

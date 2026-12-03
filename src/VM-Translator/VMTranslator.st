@@ -1,5 +1,5 @@
 Object subclass: #VMTranslator
-	instanceVariableNames: 'registry moduleClasses modules externs functions errors headerName queue queued arch os calledLibraries usedStructs approvedFFI'
+	instanceVariableNames: 'registry moduleClasses modules externs functions errors headerName queue queued arch os calledLibraries usedStructs approvedFFI referencedExterns'
 	classVariableNames: ''
 	package: 'VM-Translator'!
 
@@ -165,7 +165,20 @@ translate
 translateForArch
 	"The files for one CPU (arch)."
 	| cFunctions files |
+	cFunctions := self prepareTypedFunctions.
+	files := OrderedCollection new.
+	files add: headerName , '.h' -> (self header: cFunctions).
+	self translatedModules do: [:m |
+		files add: m cFileName , '.c' -> (self cFileFor: m functions: (cFunctions select: [:f | f function module == m]))].
+	(self primitives notEmpty) ifTrue: [files add: 'primitive_entries.c' -> self primitiveTableFile].
+	files add: 'sources.mk' -> self sourcesMakefile.
+	^files
+!
+prepareTypedFunctions
+	"Assign names, infer signatures and lower to typed trees, without printing C."
+	| cFunctions |
 	cFunctions := OrderedCollection new.
+	referencedExterns := IdentitySet new.
 	self checkTargetOSes.
 	self checkTargetArchs.
 	self assignCNames.
@@ -179,13 +192,7 @@ translateForArch
 					on: TranslationError
 					do: [:e | errors add: e messageText. e return: nil]]]].
 	errors notEmpty ifTrue: [^TranslationError signal: (errors inject: '' into: [:acc :e | acc , e , (String with: Character lf)])].
-	files := OrderedCollection new.
-	files add: headerName , '.h' -> (self header: cFunctions).
-	self translatedModules do: [:m |
-		files add: m cFileName , '.c' -> (self cFileFor: m functions: (cFunctions select: [:f | f function module == m]))].
-	(self primitives notEmpty) ifTrue: [files add: 'primitive_entries.c' -> self primitiveTableFile].
-	files add: 'sources.mk' -> self sourcesMakefile.
-	^files
+	^cFunctions
 !
 writeTo: aDirectory
 	"Write the C files into aDirectory; answer their names."

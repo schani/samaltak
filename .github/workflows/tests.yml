@@ -18,6 +18,7 @@ jobs:
       matrix:
         targets:
           - test-core
+          - test-native-lowtalk
           - test-jit-none
           - test-jit-baseline
           - test-jit-opt test-jit-cache
@@ -46,11 +47,11 @@ jobs:
       - uses: actions/checkout@v6
       - name: Install SDL3 and shaderc
         run: .agents/setup
-      - name: Run hosted FFI checks without a display
-        if: ${{ matrix.targets == 'test-ffi-headless test-ffi-gpu-paged' || matrix.targets == 'test-ffi-no-platform' }}
+      - name: Run headless ${{ matrix.targets }}
+        if: ${{ matrix.targets == 'test-native-lowtalk' || matrix.targets == 'test-ffi-headless test-ffi-gpu-paged' || matrix.targets == 'test-ffi-no-platform' }}
         run: make ${{ matrix.targets }}
       - name: Run ${{ matrix.targets }} with software Vulkan
-        if: ${{ matrix.targets != 'test-ffi-headless test-ffi-gpu-paged' && matrix.targets != 'test-ffi-no-platform' }}
+        if: ${{ matrix.targets != 'test-native-lowtalk' && matrix.targets != 'test-ffi-headless test-ffi-gpu-paged' && matrix.targets != 'test-ffi-no-platform' }}
         env:
           SAMALTAK_TEST_TRACE: ${{ matrix.targets == 'test-jit-deopt test-tools' && '1' || '' }}
         run: |

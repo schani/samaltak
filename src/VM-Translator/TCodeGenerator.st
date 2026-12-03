@@ -56,7 +56,7 @@ generate: aTFunction
 	"A thread's endless loop at the end: say so, or gcc reports a function returning non-void without a return statement."
 	(aTFunction returnType isVoid not and: [body statements notEmpty and: [
 		(body statements last isKindOf: CWhile) and: [body statements last endsControlFlow]]]) ifTrue: [
-			body add: (CExprStatement expression: (CRaw text: '__builtin_unreachable()' type: (translator registry at: 'void')))].
+			body add: (CExprStatement expression: ((CCall function: '__builtin_unreachable' arguments: #() type: (translator registry at: 'void')) noReturn: true; yourself))].
 	result := TCFunction new
 		setFunction: aTFunction
 		locals: locals
@@ -363,7 +363,7 @@ globalReference: aTGlobal
 			interpreterLoop ifFalse: [^self error: aTGlobal name , ' is a register of the interpreter loop' node: nil].
 			^CVarRef name: aTGlobal cName type: aTGlobal type].
 	inferring ifFalse: [aTGlobal noteUsedFrom: cModule].
-	^CVarRef name: aTGlobal cName type: aTGlobal type
+	^(CVarRef name: aTGlobal cName type: aTGlobal type) globalReference: aTGlobal
 !
 constantNamed: aString ifAbsent: aBlock
 	"A class variable of the module's class or its superclasses (VMConstants): a #define."
@@ -448,10 +448,11 @@ externSend: aSelector library: aLibraryClass arguments: argNodes node: aNode
 	| ext ftype args |
 	ext := translator externFor: aSelector library: aLibraryClass.
 	translator noteLibraryCalled: aLibraryClass.
-	ext kind == #variable ifTrue: [^CVarRef name: ext cName type: ext type].
+	inferring ifFalse: [translator noteReferencedExtern: ext].
+	ext kind == #variable ifTrue: [^(CVarRef name: ext cName type: ext type) beGlobalReference].
 	ext kind == #macro ifTrue: [^(CRaw pureText: ext cName type: ext type)].
 	ftype := ext type.
-	(ftype isVariadic not and: [argNodes size ~= ftype parameterTypes size]) ifTrue: [
+	(argNodes size < ftype parameterTypes size or: [ftype isVariadic not and: [argNodes size > ftype parameterTypes size]]) ifTrue: [
 		^self error: ext cName , ' takes ' , ftype parameterTypes size printString , ' arguments' node: aNode].
 	args := OrderedCollection new.
 	argNodes doWithIndex: [:a :i |
@@ -1134,9 +1135,18 @@ valueType: aCExpr
 cast: aCExpr to: aCType
 	aCExpr isConstant ifTrue: [
 		(aCExpr value isInteger and: [aCType isInteger]) ifTrue: [^CConst value: (aCType wrap: aCExpr value) type: aCType].
-		(aCExpr value isNumber and: [aCType isFloat]) ifTrue: [^CConst value: aCExpr value asFloat type: aCType]].
+		(aCExpr value isNumber and: [aCType isFloat]) ifTrue: [^self floatLiteral: aCExpr to: aCType]].
 	((self valueType: aCExpr) = aCType) ifTrue: [^aCExpr].
 	^CCast to: aCType operand: aCExpr
+!
+floatLiteral: aCExpr to: aCType
+	| v magnitude |
+	v := aCExpr value.
+	(aCType size = 4 and: [v isInteger]) ifTrue: [
+		"An intermediate double must not round the value before the cast to float."
+		magnitude := v abs.
+		magnitude highBit - magnitude lowBit >= 53 ifTrue: [^CCast to: aCType operand: aCExpr]].
+	^CConst value: v asFloat type: aCType
 !
 checkAssignable: aCExpr to: aCType node: aNode
 	| t |
@@ -1188,7 +1198,7 @@ coerce: aCExpr to: aCType node: aNode
 	t := self valueType: aCExpr.
 	(aCType isPointer and: [t isPointerLike and: [(aCType = t) not and: [aCType isVoidPointer not]]]) ifTrue: [
 		t isVoidPointer ifTrue: [^CCast to: aCType operand: aCExpr]].
-	(aCType isFloat and: [aCExpr isConstant and: [aCExpr value isInteger]]) ifTrue: [^CConst value: aCExpr value asFloat type: aCType].
+	(aCType isFloat and: [aCExpr isConstant and: [aCExpr value isInteger]]) ifTrue: [^self floatLiteral: aCExpr to: aCType].
 	^aCExpr
 !
 boolType
@@ -1250,7 +1260,8 @@ constant: anInteger type: aCType
 isSameVariable: a as: b
 	"Whether a and b read one integer or pointer variable, so a == b: not a double (NaN) nor an atomic (each read is an ordered load)."
 	| t |
-	(a isVariable and: [b isVariable and: [a name = b name]]) ifFalse: [^false].
+	(a isVariable and: [b isVariable and: [a name = b name and: [
+		a globalReference == b globalReference]]]) ifFalse: [^false].
 	t := self valueType: a.
 	^(t isInteger or: [t isPointerLike]) and: [(t name beginsWith: 'atomic') not]
 ! !
@@ -1270,10 +1281,10 @@ intrinsic: aSelector arguments: argNodes node: aNode valueWanted: aBoolean
 	aSelector == #cString: ifTrue: [
 		(argNodes first isLiteral and: [argNodes first value isString]) ifFalse: [^self error: 'cString: takes a string literal' node: aNode].
 		^CConst value: argNodes first value type: (registry parse: 'char *')].
-	aSelector == #primitiveTable ifTrue: [^CVarRef name: 'vm_primitive_table' type: (registry parse: 'PrimitiveEntry *')].
-	aSelector == #primitiveCount ifTrue: [^CVarRef name: 'vm_primitive_count' type: (registry at: 'int')].
+	aSelector == #primitiveTable ifTrue: [^CSymbolAddress name: 'vm_primitive_table' type: (registry parse: 'PrimitiveEntry *')].
+	aSelector == #primitiveCount ifTrue: [^(CVarRef name: 'vm_primitive_count' type: (registry at: 'int')) beGlobalReference].
 	aSelector == #sizeof: ifTrue: [
-		^CRaw pureText: 'sizeof(' , ((self typeArgument: argNodes first) declarator: '') , ')' type: (registry at: 'size_t')].
+		^CSizeOf operandType: (self typeArgument: argNodes first) type: (registry at: 'size_t')].
 	aSelector == #cCoerce:to: ifTrue: [
 		| t e |
 		t := self typeArgument: argNodes last.
@@ -1319,7 +1330,7 @@ localStorage: aCType node: aNode
 	"self local: 'T': a zeroed T that lives until the function returns."
 	| storage |
 	storage := self newLocal: 'local' type: aCType.
-	block add: (CExprStatement expression: (CCall function: 'memset' arguments: (Array with: (CUnary operator: '&' operand: storage type: aCType pointer) with: (CConst value: 0 type: (translator registry at: 'int')) with: (CRaw pureText: 'sizeof ' , storage name type: (translator registry at: 'size_t'))) type: self voidPointer)).
+	block add: (CExprStatement expression: (CCall function: 'memset' arguments: (Array with: (CUnary operator: '&' operand: storage type: aCType pointer) with: (CConst value: 0 type: (translator registry at: 'int')) with: (CSizeOf operand: storage type: (translator registry at: 'size_t'))) type: self voidPointer)).
 	aCType isArray ifTrue: [^storage].
 	^CUnary operator: '&' operand: storage type: aCType pointer
 !
@@ -1331,7 +1342,7 @@ functionPointer: aNode node: aMessageNode
 	inferring ifFalse: [
 		f noteAddressTaken.
 		f noteCalledFrom: cModule].
-	^CVarRef name: f cName type: (CPointerType to: f signature)
+	^CSymbolAddress name: f cName type: (CPointerType to: f signature)
 !
 atomicVariable: aNode
 	| g |
@@ -1372,13 +1383,8 @@ dispatchLoop: aTFunction
 			(table at: b + 1) notNil
 				ifTrue: [h isRange ifFalse: [^self error: 'two handlers for bytecode ' , b printString node: nil]]
 				ifFalse: [table at: b + 1 put: (self labelOf: h bytecode: b)]]].
-	entries := WriteStream on: String new.
-	entries nextPutAll: '{'.
-	0 to: 255 do: [:b |
-		b \\ 4 = 0 ifTrue: [entries lf; nextPutAll: '        '].
-		entries nextPutAll: '&&'; nextPutAll: ((table at: b + 1) ifNil: [self labelOf: bad bytecode: nil]); nextPutAll: ', '].
-	entries lf; nextPutAll: '    }'.
-	locals addFirst: ((CDeclaration name: 'ops' type: (CArrayType of: self voidPointer count: 256) initializer: entries contents) beStatic; yourself).
+	entries := table collect: [:entry | entry ifNil: [self labelOf: bad bytecode: nil]].
+	locals addFirst: ((CDeclaration name: 'ops' type: opsTable type initializer: (CDispatchTable labels: entries)) beStatic; yourself).
 	self emitNext.
 	handlers do: [:h |
 		(h isSpecialized and: [h bytecodes notEmpty])

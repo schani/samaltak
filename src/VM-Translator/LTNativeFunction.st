@@ -1,0 +1,566 @@
+Object subclass: #LTNativeFunction
+	instanceVariableNames: 'module function stream prefix labelCounter returnLabel breakLabel entryGuard types locations parameters incomingLocations weights addressed staticTables hasCalls savedRegisters localBytes frameBytes temporaryBytes maximumTemporaryBytes'
+	classVariableNames: ''
+	package: 'VM-Translator'!
+
+LTNativeFunction comment: 'I emit one typed Lowtalk function for x86-64 SysV. Register locals hold normalized values. Addressable locals and spills have fixed frame slots.'!
+
+!LTNativeFunction class methodsFor: 'instance creation'!
+generate: aTCFunction on: aModuleEmitter
+	^self new generate: aTCFunction on: aModuleEmitter
+! !
+
+!LTNativeFunction methodsFor: 'generating'!
+generate: aTCFunction on: aModuleEmitter
+	| body prologue |
+	module := aModuleEmitter.
+	function := aTCFunction function.
+	module validateSymbol: function cName.
+	prefix := '.Llt.fn.' , function cName , '.'.
+	labelCounter := 0.
+	returnLabel := self freshLabel.
+	breakLabel := nil.
+	temporaryBytes := 0.
+	maximumTemporaryBytes := 0.
+	self checkABI: function functionType.
+	self checkReturnType: self returnType.
+	self allocate: aTCFunction.
+	stream := WriteStream on: String new.
+	self statement: (self extractEntryGuardFrom: aTCFunction body).
+	temporaryBytes = 0 ifFalse: [self error: 'unbalanced expression stack'].
+	self finalizeFrame.
+	self epilogue.
+	self emitStaticTables.
+	body := stream contents.
+	stream := WriteStream on: String new.
+	self prologue.
+	prologue := stream contents.
+	^prologue , body , (String streamContents: [:s |
+		s tab; nextPutAll: '.size ' , function cName , ', .-' , function cName; lf])
+!
+prologue
+	| name |
+	name := function cName.
+	self emit: '.text'.
+	self emit: '.p2align 4'.
+	function isStatic ifFalse: [self emit: '.globl ' , name].
+	self emit: '.type ' , name , ', @function'.
+	self label: name.
+	self emitEntryGuard.
+	self needsFramePointer ifTrue: [
+		self emit: 'pushq %rbp'.
+		self emit: 'movq %rsp, %rbp'].
+	savedRegisters do: [:r | self emit: 'pushq ' , r].
+	frameBytes > 0 ifTrue: [self emit: 'subq $' , frameBytes printString , ', %rsp'].
+	self loadParameters
+!
+epilogue
+	self label: returnLabel.
+	self needsFramePointer ifTrue: [
+		savedRegisters isEmpty ifTrue: [
+			self emit: 'leave'.
+			^self emit: 'ret'].
+		frameBytes > 0 ifTrue: [
+			self emit: 'leaq -' , (savedRegisters size * 8) printString , '(%rbp), %rsp']].
+	savedRegisters reverseDo: [:r | self emit: 'popq ' , r].
+	self needsFramePointer ifTrue: [self emit: 'popq %rbp'].
+	self emit: 'ret'
+!
+needsFramePointer
+	^hasCalls or: [frameBytes > 0 or: [incomingLocations anySatisfy: [:loc | loc isInteger]]]
+! !
+
+!LTNativeFunction methodsFor: 'allocation'!
+allocate: aTCFunction
+	| names order parameterIndices ranked registers allocation |
+	types := Dictionary new.
+	locations := Dictionary new.
+	weights := Dictionary new.
+	addressed := Set new.
+	hasCalls := false.
+	staticTables := OrderedCollection new.
+	parameters := self parameterNames.
+	parameters with: function functionType parameterTypes do: [:n :t |
+		self requireScalarType: (self valueType: t).
+		types at: n put: (self valueType: t)].
+	incomingLocations := self argumentLocationsFor: (parameters collect: [:n | types at: n]).
+	aTCFunction locals do: [:d |
+		d isStatic
+			ifTrue: [self allocateStatic: d]
+			ifFalse: [
+				d initializer notNil ifTrue: [self error: 'initialized stack local ' , d name].
+				types at: d name put: d type]].
+	self scan: aTCFunction body weight: 1.
+	names := parameters , ((aTCFunction locals reject: [:d | d isStatic]) collect: [:d | d name]).
+	order := Dictionary new.
+	names doWithIndex: [:n :i | order at: n put: i].
+	parameterIndices := Dictionary new.
+	parameters doWithIndex: [:n :i | parameterIndices at: n put: i].
+	ranked := (names select: [:n |
+		(weights includesKey: n) and: [(addressed includes: n) not and: [
+			self isScalarType: (types at: n)]]]) asSortedCollection: [:a :b |
+		(weights at: a) > (weights at: b) or: [(weights at: a) = (weights at: b) and: [
+			(order at: a) < (order at: b)]]].
+	registers := OrderedCollection new.
+	hasCalls ifFalse: [registers addAll: #('%rdi' '%rsi' '%r8' '%r9')].
+	registers addAll: self nonvolatileRegisters.
+	allocation := LTNativeAllocation new
+		allocate: ranked body: aTCFunction body parameters: parameters incoming: incomingLocations
+		registers: registers dispatchTables: (aTCFunction locals select: [:d | d isStatic]).
+	allocation keysAndValuesDo: [:n :r | locations at: n put: r].
+	savedRegisters := self nonvolatileRegisters select: [:r | locations values includes: r].
+	localBytes := savedRegisters size * 8.
+	names do: [:n |
+		((weights includesKey: n) and: [(locations includesKey: n) not]) ifTrue: [
+			| i incoming t alignment |
+			i := parameterIndices at: n ifAbsent: [0].
+			incoming := i = 0 ifTrue: [nil] ifFalse: [incomingLocations at: i].
+			incoming isInteger
+				ifTrue: [locations at: n put: (self incomingStackArgument: incoming)]
+				ifFalse: [
+					t := types at: n.
+					alignment := LTNativeLinuxABI alignmentOf: t.
+					alignment > 16 ifTrue: [self error: 'over-aligned stack local ' , n].
+					localBytes := self roundUp: localBytes + (LTNativeLinuxABI sizeOf: t) to: alignment.
+					locations at: n put: '-' , localBytes printString , '(%rbp)']]]
+!
+allocateStatic: aDeclaration
+	| table symbol |
+	table := aDeclaration initializer.
+	(table isKindOf: CDispatchTable) ifFalse: [self error: 'unsupported static local ' , aDeclaration name].
+	symbol := self freshLabel.
+	types at: aDeclaration name put: aDeclaration type.
+	locations at: aDeclaration name put: symbol , '(%rip)'.
+	staticTables add: symbol -> table
+!
+emitStaticTables
+	staticTables isEmpty ifTrue: [^self].
+	self emit: '.pushsection .data.rel.ro.local,"aw",@progbits'.
+	staticTables do: [:entry |
+		self emit: '.p2align 3'.
+		self label: entry key.
+		entry value labels do: [:name | self emit: '.quad ' , (self namedLabel: name)]].
+	self emit: '.popsection'
+!
+finalizeFrame
+	| used |
+	used := maximumTemporaryBytes = 0
+		ifTrue: [localBytes]
+		ifFalse: [(self roundUp: localBytes to: 8) + maximumTemporaryBytes].
+	hasCalls ifTrue: [used := self roundUp: used to: 16].
+	frameBytes := used - (savedRegisters size * 8)
+!
+parameterNames
+	"Mirror the typed tree's reservation of argument names."
+	| names |
+	names := OrderedCollection new.
+	function arguments do: [:a |
+		| base name suffix |
+		base := LowtalkNames snake: a.
+		name := base.
+		suffix := 1.
+		[names includes: name] whileTrue: [
+			suffix := suffix + 1.
+			name := base , '_' , suffix printString].
+		names add: name].
+	^names asArray
+!
+scan: aNode weight: weight
+	aNode isNil ifTrue: [^self].
+	(aNode isKindOf: CVarRef) ifTrue: [
+		(aNode isGlobalReference not and: [types includesKey: aNode name]) ifTrue: [
+			weights at: aNode name put: (weights at: aNode name ifAbsent: [0]) + weight].
+		^self].
+	(aNode isKindOf: CUnary) ifTrue: [
+		(aNode operator = '&' and: [(aNode operand isKindOf: CVarRef) and: [aNode operand isGlobalReference not]]) ifTrue: [
+			addressed add: aNode operand name].
+		^self scan: aNode operand weight: weight].
+	(aNode isKindOf: CCall) ifTrue: [
+		| callee |
+		callee := aNode function.
+		callee isString
+			ifTrue: [
+				((module signatureFor: callee) notNil and: [(module libraryForFunction: callee) ~~ Sse2])
+					ifTrue: [hasCalls := true]]
+			ifFalse: [hasCalls := true. self scan: callee weight: weight].
+		^self scanAll: aNode arguments weight: weight].
+	(aNode isKindOf: CFor) ifTrue: [
+		self scan: aNode init weight: weight.
+		^self scanAll: {aNode condition. aNode step. aNode body} weight: (weight * 4 min: 256)].
+	(aNode isKindOf: CWhile) ifTrue: [
+		^self scanAll: {aNode condition. aNode body} weight: (weight * 4 min: 256)].
+	(aNode isKindOf: CBlock) ifTrue: [^self scanAll: aNode statements weight: weight].
+	(aNode isKindOf: CBinary) ifTrue: [^self scanAll: {aNode left. aNode right} weight: weight].
+	(aNode isKindOf: CIndex) ifTrue: [^self scanAll: {aNode base. aNode index} weight: weight].
+	(aNode isKindOf: CMember) ifTrue: [^self scan: aNode base weight: weight].
+	(aNode isKindOf: CCast) ifTrue: [^self scan: aNode operand weight: weight].
+	(aNode isKindOf: CConditional) ifTrue: [
+		^self scanAll: {aNode condition. aNode trueExpression. aNode falseExpression} weight: weight].
+	(aNode isKindOf: CStatementExpr) ifTrue: [^self scanAll: {aNode block. aNode result} weight: weight].
+	(aNode isKindOf: CIf) ifTrue: [
+		^self scanAll: {aNode condition. aNode thenBlock. aNode elseBlock} weight: weight].
+	(aNode isKindOf: CSwitch) ifTrue: [
+		self scanAll: {aNode expression. aNode defaultBlock} weight: weight.
+		^aNode cases do: [:c | self scan: c value weight: weight]].
+	((aNode isKindOf: CReturn) or: [aNode isKindOf: CExprStatement]) ifTrue: [
+		^self scan: aNode expression weight: weight].
+	(aNode isKindOf: CGoto) ifTrue: [^self scan: aNode computed weight: weight]
+!
+scanAll: aCollection weight: weight
+	aCollection do: [:a | self scan: a weight: weight]
+!
+loadParameters
+	"Save displaced register arguments before overwriting incoming registers."
+	parameters doWithIndex: [:n :i |
+		| loc source t |
+		loc := locations at: n ifAbsent: [nil].
+		source := incomingLocations at: i.
+		(source isString and: [loc notNil and: [(loc beginsWith: '%') not]]) ifTrue: [
+			t := types at: n.
+			t isFloat
+				ifTrue: [self moveFloat: t from: source to: loc]
+				ifFalse: [self storeType: t from: source to: loc]]].
+	parameters doWithIndex: [:n :i |
+		| loc source t |
+		loc := locations at: n ifAbsent: [nil].
+		(loc notNil and: [loc beginsWith: '%']) ifTrue: [
+			t := types at: n.
+			source := incomingLocations at: i.
+			source isInteger ifTrue: [source := self incomingStackArgument: source].
+			(source beginsWith: '%xmm') ifTrue: [
+				self moveFloat: t from: source to: '%rax'.
+				source := '%rax'].
+			self loadType: t from: source into: loc]]
+!
+argumentRegisters
+	^#('%rdi' '%rsi' '%rdx' '%rcx' '%r8' '%r9')
+!
+nonvolatileRegisters
+	^#('%rbx' '%r12' '%r13' '%r14' '%r15')
+!
+incomingStackArgument: offset
+	^(offset + 16) printString , '(%rbp)'
+!
+argumentLocationsFor: argumentTypes
+	| regs |
+	(argumentTypes anySatisfy: [:t | t isFloat]) ifTrue: [^self sysVLocationsFor: argumentTypes].
+	regs := self argumentRegisters.
+	^((1 to: argumentTypes size) collect: [:i |
+		i <= regs size ifTrue: [regs at: i] ifFalse: [(i - regs size - 1) * 8]]) asArray
+!
+roundUp: bytes to: alignment
+	^((bytes + alignment - 1) // alignment) * alignment
+! !
+
+!LTNativeFunction methodsFor: 'output'!
+emit: aString
+	stream tab; nextPutAll: aString; lf
+!
+label: aString
+	stream nextPutAll: aString; nextPut: $:; lf
+!
+freshLabel
+	labelCounter := labelCounter + 1.
+	^prefix , labelCounter printString
+!
+namedLabel: aString
+	module validateSymbol: aString.
+	^prefix , 'label.' , aString
+!
+localLabel: aString
+	^self namedLabel: aString
+!
+returnLabel
+	^returnLabel
+!
+epilogueLabel
+	^returnLabel
+!
+returnType
+	^function functionType returnType
+!
+module
+	^module
+!
+moduleEmitter
+	^module
+!
+stringLabel: aString
+	^module stringLabel: aString
+!
+pushRax
+	^self pushRegister: '%rax'
+!
+pushRegister: aString
+	temporaryBytes := temporaryBytes + 8.
+	maximumTemporaryBytes := maximumTemporaryBytes max: temporaryBytes.
+	self emit: 'movq ' , aString , ', ' , self currentTemporary
+!
+popInto: aString
+	self emit: 'movq ' , self currentTemporary , ', ' , aString.
+	temporaryBytes := temporaryBytes - 8
+!
+currentTemporary
+	temporaryBytes <= 0 ifTrue: [self error: 'expression stack underflow'].
+	^'-' , ((self roundUp: localBytes to: 8) + temporaryBytes) printString , '(%rbp)'
+!
+withTemporaryBytes: count alignment: alignment do: aBlock
+	| base saved |
+	alignment > 16 ifTrue: [self error: 'over-aligned expression temporary'].
+	base := self roundUp: localBytes to: 8.
+	saved := temporaryBytes.
+	temporaryBytes := (self roundUp: base + saved + count to: (alignment max: 8)) - base.
+	maximumTemporaryBytes := maximumTemporaryBytes max: temporaryBytes.
+	^[aBlock value: self currentTemporary] ensure: [temporaryBytes := saved]
+! !
+
+!LTNativeFunction methodsFor: 'variables'!
+variableOperand: aCVarRef
+	aCVarRef isGlobalReference ifTrue: [^nil].
+	^locations at: aCVarRef name ifAbsent: [nil]
+!
+registerOfVariable: aCVarRef
+	| loc |
+	loc := self variableOperand: aCVarRef.
+	^(loc notNil and: [loc beginsWith: '%']) ifTrue: [loc] ifFalse: [nil]
+!
+variableType: aCVarRef
+	aCVarRef isGlobalReference ifTrue: [^aCVarRef type].
+	^types at: aCVarRef name ifAbsent: [aCVarRef type]
+!
+readVariable: aCVarRef
+	| loc type |
+	type := self variableType: aCVarRef.
+	((aCVarRef isKindOf: CSymbolAddress) or: [type isArray or: [type isFunction]]) ifTrue: [^self addressOfVariable: aCVarRef].
+	loc := self variableOperand: aCVarRef.
+	loc isNil ifTrue: [
+		self addressOfVariable: aCVarRef.
+		loc := '(%rax)'].
+	(loc beginsWith: '%') ifTrue: [^self emit: 'movq ' , loc , ', %rax'].
+	self loadType: type from: loc
+!
+addressOfVariable: aCVarRef
+	| loc name |
+	name := aCVarRef name.
+	loc := self variableOperand: aCVarRef.
+	loc notNil ifTrue: [
+		(loc beginsWith: '%') ifTrue: [self error: 'register local is not addressable: ' , name].
+		^self emit: 'leaq ' , loc , ', %rax'].
+	(aCVarRef isGlobalReference not and: [types includesKey: name]) ifTrue: [self error: 'local has no storage: ' , name].
+	self symbolAddress: (module symbolForVariable: aCVarRef) into: '%rax'
+!
+storeVariable: aCVarRef
+	self normalize: (self variableType: aCVarRef).
+	self storeNormalizedVariable: aCVarRef
+!
+storeNormalizedVariable: aCVarRef
+	| loc |
+	loc := self variableOperand: aCVarRef.
+	loc isNil ifTrue: [
+		(aCVarRef isGlobalReference not and: [types includesKey: aCVarRef name]) ifTrue: [self error: 'local has no storage: ' , aCVarRef name].
+		self symbolAddress: (module symbolForVariable: aCVarRef) into: '%r11'.
+		loc := '(%r11)'].
+	(loc beginsWith: '%') ifTrue: [^self emit: 'movq %rax, ' , loc].
+	self storeType: (self variableType: aCVarRef) to: loc
+!
+symbolAddress: name into: register
+	module validateSymbol: name.
+	((module isGlobal: name) or: [(module signatureFor: name) notNil]) ifFalse: [
+		^self error: 'undeclared native symbol ' , name].
+	self emit: 'movq ' , name , '@GOTPCREL(%rip), ' , register
+! !
+
+!LTNativeFunction methodsFor: 'scalar types'!
+valueType: type
+	| t |
+	t := type.
+	[t isKindOf: CTypedefType] whileTrue: [t := t base].
+	^t isArray ifTrue: [t decayed] ifFalse: [t]
+!
+isScalarType: type
+	^type isScalar and: [#(1 2 4 8) includes: type size]
+!
+requireScalarType: type
+	(self isScalarType: type) ifFalse: [self error: 'unsupported native scalar type ' , type name]
+!
+checkReturnType: type
+	type isVoid ifFalse: [self requireScalarType: type]
+!
+returnValue: aCExpr
+	| t |
+	t := self returnType.
+	self expression: aCExpr.
+	self convertExpressionFrom: aCExpr type to: t.
+	t isFloat ifTrue: [self moveFloat: t from: '%rax' to: '%xmm0']
+!
+normalize: type
+	type isVoid ifTrue: [^self].
+	type isBool ifTrue: [
+		self emit: 'testq %rax, %rax'.
+		self emit: 'setne %al'.
+		^self emit: 'movzbl %al, %eax'].
+	self loadType: type from: '%rax' into: '%rax'
+!
+loadType: type from: source
+	^self loadType: type from: source into: '%rax'
+!
+loadType: type from: source into: destination
+	| bytes signed instruction dest |
+	self requireScalarType: type.
+	bytes := type size.
+	bytes = 8 ifTrue: [
+		source = destination ifFalse: [self emit: 'movq ' , source , ', ' , destination].
+		^self].
+	signed := type isInteger and: [type isSigned].
+	dest := destination.
+	instruction := bytes = 4
+		ifTrue: [signed
+			ifTrue: ['movslq']
+			ifFalse: [dest := self register: destination bytes: 4. 'movl']]
+		ifFalse: [bytes = 2
+			ifTrue: [signed ifTrue: ['movswq'] ifFalse: ['movzwq']]
+			ifFalse: [signed ifTrue: ['movsbq'] ifFalse: ['movzbq']]].
+	self emit: instruction , ' ' , (self register: source bytes: bytes) , ', ' , dest
+!
+storeType: type to: destination
+	^self storeType: type from: '%rax' to: destination
+!
+storeType: type from: source to: destination
+	| bytes |
+	self requireScalarType: type.
+	bytes := type size.
+	self emit: 'mov' , (self suffixForBytes: bytes) , ' ' ,
+		(self register: source bytes: bytes) , ', ' , (self register: destination bytes: bytes)
+!
+suffixForBytes: bytes
+	bytes = 8 ifTrue: [^'q'].
+	bytes = 4 ifTrue: [^'l'].
+	bytes = 2 ifTrue: [^'w'].
+	bytes = 1 ifTrue: [^'b'].
+	^self error: 'invalid x86 operand width'
+!
+register: operand bytes: bytes
+	| row index |
+	(bytes = 8 or: [(operand beginsWith: '%') not]) ifTrue: [^operand].
+	(operand at: 3) isDigit ifTrue: [
+		^operand , (bytes = 4 ifTrue: ['d'] ifFalse: [self suffixForBytes: bytes])].
+	row := #(
+		#('%rax' '%eax' '%ax' '%al') #('%rbx' '%ebx' '%bx' '%bl')
+		#('%rcx' '%ecx' '%cx' '%cl') #('%rdx' '%edx' '%dx' '%dl')
+		#('%rsi' '%esi' '%si' '%sil') #('%rdi' '%edi' '%di' '%dil')
+		#('%rsp' '%esp' '%sp' '%spl') #('%rbp' '%ebp' '%bp' '%bpl'))
+		detect: [:r | r first = operand].
+	index := bytes = 4 ifTrue: [2] ifFalse: [bytes = 2 ifTrue: [3] ifFalse: [4]].
+	^row at: index
+! !
+
+!LTNativeFunction methodsFor: 'calls'!
+checkABI: aCFunctionType
+	| signature abi |
+	signature := aCFunctionType.
+	[signature isKindOf: CTypedefType] whileTrue: [signature := signature base].
+	abi := signature abi.
+	(abi isNil or: [abi = 'sysv_abi']) ifFalse: [self error: 'unsupported native calling convention ' , abi]
+!
+call: aCCall
+	| callee args signature direct argumentTypes placement stackBytes firstIndex argumentLoc |
+	(self emitIntrinsic: aCCall) ifTrue: [^self].
+	(self vectorIntrinsic: aCCall) ifTrue: [^self].
+	callee := aCCall function.
+	args := aCCall arguments.
+	direct := callee isString.
+	signature := direct
+		ifTrue: [
+			module validateSymbol: callee.
+			module signatureFor: callee]
+		ifFalse: [callee type target].
+	signature isNil ifTrue: [
+		^self error: ((module isGlobal: callee)
+			ifTrue: ['cannot call native data symbol ' , callee]
+			ifFalse: ['undeclared native function ' , callee])].
+	self checkABI: signature.
+	self checkReturnType: aCCall type.
+	argumentTypes := self callArgumentTypes: args signature: signature.
+	placement := self argumentLocationsFor: argumentTypes.
+	"Stage values before changing any ABI register or moving %rsp."
+	direct ifFalse: [
+		self expression: callee.
+		self pushRax].
+	firstIndex := 1.
+	args isEmpty ifFalse: [
+		(placement first isString) ifTrue: [firstIndex := 2].
+		args size to: firstIndex by: -1 do: [:i |
+			self argumentValue: (args at: i) as: (argumentTypes at: i).
+			self pushRax].
+		firstIndex = 2 ifTrue: [
+			self argumentValue: args first as: argumentTypes first.
+			argumentLoc := placement first.
+			(argumentLoc beginsWith: '%xmm')
+				ifTrue: [self moveFloat: argumentTypes first from: '%rax' to: argumentLoc]
+				ifFalse: [self emit: 'movq %rax, ' , argumentLoc]]].
+	stackBytes := self outgoingStackBytes: placement.
+	stackBytes > 0 ifTrue: [self emit: 'subq $' , stackBytes printString , ', %rsp'].
+	firstIndex to: args size do: [:i | self popArgument: (argumentTypes at: i) into: (placement at: i)].
+	direct ifFalse: [self popInto: '%r11'].
+	signature isVariadic ifTrue: [self setVectorArgumentCount: argumentTypes locations: placement].
+	direct
+		ifTrue: [self emitDirectCall: aCCall]
+		ifFalse: [self emit: 'call *%r11'].
+	stackBytes > 0 ifTrue: [self emit: 'addq $' , stackBytes printString , ', %rsp'].
+	self readCallResult: aCCall type
+!
+callArgumentTypes: args signature: signature
+	| fixed types |
+	fixed := signature parameterTypes.
+	types := OrderedCollection new.
+	args doWithIndex: [:arg :i |
+		| actual type |
+		actual := self valueType: arg type.
+		type := i <= fixed size
+			ifTrue: [self valueType: (fixed at: i)]
+			ifFalse: [self sysVArgumentType: actual fixedType: nil].
+		self requireScalarType: actual.
+		self requireScalarType: type.
+		types add: type].
+	^types asArray
+!
+argumentValue: anExpression as: abiType
+	self expression: anExpression.
+	self convertExpressionFrom: (self valueType: anExpression type) to: abiType
+!
+outgoingStackBytes: placement
+	| size |
+	size := 0.
+	placement do: [:loc | loc isInteger ifTrue: [size := size max: loc + 8]].
+	^self roundUp: size to: 16
+!
+popArgument: type into: location
+	location isInteger ifTrue: [
+		self popInto: '%r10'.
+		^self emit: 'movq %r10, ' , location printString , '(%rsp)'].
+	(location beginsWith: '%xmm') ifFalse: [^self popInto: location].
+	self moveFloat: type from: self currentTemporary to: location.
+	temporaryBytes := temporaryBytes - 8
+!
+setVectorArgumentCount: argumentTypes locations: placement
+	| n |
+	n := (argumentTypes anySatisfy: [:t | t isFloat])
+		ifTrue: [self sysVFPRegisterCount: placement]
+		ifFalse: [0].
+	n = 0
+		ifTrue: [self emit: 'xorl %eax, %eax']
+		ifFalse: [self emit: 'movl $' , n printString , ', %eax']
+!
+readCallResult: type
+	type isVoid ifTrue: [^self].
+	type isFloat ifTrue: [^self moveFloat: type from: '%xmm0' to: '%rax'].
+	self loadType: type from: '%rax' into: '%rax'
+! !
+
+!TCFunction methodsFor: '*VM-Translator-native'!
+locals
+	^locals
+!
+body
+	^body
+! !

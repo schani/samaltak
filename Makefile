@@ -39,6 +39,25 @@ translate: image
 	$(VM) $(OUT)/samaltak.image --headless --eval "[VMTranslator generateVM. 'ok'] on: Error do: [:e | e messageText]"
 	$(MAKE) -C vm
 
+# Compile an ELF x86-64 object from an existing translator image; no C compiler is invoked.
+NATIVE_LOWTALK_MODULES ?= NativeLowtalkKernels
+NATIVE_LOWTALK_OBJECT ?= $(OUT)/native-lowtalk.o
+native-lowtalk:
+	@mkdir -p "$(dir $(NATIVE_LOWTALK_OBJECT))"
+	tools/native-lowtalk.py --vm "$(VM)" --image "$(OUT)/samaltak.image" --assembler "$(AS)" \
+		-o "$(NATIVE_LOWTALK_OBJECT)" $(NATIVE_LOWTALK_MODULES)
+
+test-native-lowtalk: fresh-image
+	CC="$(CC)" python3 tests/vm/native_lowtalk_test.py "$(OUT)/samaltak.image" "$(VM)"
+	tests/vm/lowtalk_native_abi_test.sh "$(OUT)/samaltak.image" "$(VM)"
+	CC="$(CC)" tests/vm/lowtalk_native_storage_test.sh "$(OUT)/samaltak.image" "$(VM)"
+	CC="$(CC)" tests/vm/lowtalk_native_float_test.sh "$(OUT)/samaltak.image" "$(VM)"
+	CC="$(CC)" python3 tests/vm/native_linux_abi_test.py "$(OUT)/samaltak.image" "$(VM)"
+	CC="$(CC)" python3 tests/vm/native_lowtalk_byte_search_test.py "$(OUT)/samaltak.image" "$(VM)"
+
+bench-native-lowtalk: fresh-image
+	CC="$(CC)" python3 tests/vm/native_lowtalk_test.py "$(OUT)/samaltak.image" "$(VM)" --check $(NATIVE_LOWTALK_BENCH_ARGS)
+
 # The image's tests under each JIT, every method compiled on its first activation (under opt also optimized after
 # one more, and again with deoptimization stress); Tests-Kernel also with a code cache small enough to flush
 # repeatedly. Use 3 MB on x86-64 to avoid pathological recompilation.
@@ -64,6 +83,7 @@ test-jit-cache: image
 # Everything, in stages (CI runs them as separate jobs); any failure, skipped test or headless-only VM fails it. The UI
 # scripts use a hidden window.
 test: test-core
+	@if [ "$$(uname -sm)" = 'Linux x86_64' ]; then $(MAKE) test-native-lowtalk; fi
 	$(MAKE) test-ffi-headless
 	$(MAKE) test-ffi-no-platform
 	$(MAKE) test-jit
@@ -342,6 +362,7 @@ clean:
 	$(MAKE) -C vm clean
 	rm -rf build vm/build/ffi-test-exports vm/build/ffi-no-platform
 
+.PHONY: native-lowtalk test-native-lowtalk bench-native-lowtalk
 .PHONY: all vm seed image fresh-image run translate uefi uefi-run uefi-boot uefi-ui uefi-control test-uefi test-uefi-nic test-vm test-jit test-jit-none test-jit-baseline test-jit-opt test-jit-deopt test-jit-cache test-core test-tools test video mindblown-video jit-video clean
 
 .PHONY: test-ffi-bigint-owned test-ffi-gpu-paged test-ffi-headless test-ffi-no-platform test-ffi-display
