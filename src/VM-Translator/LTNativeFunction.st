@@ -25,7 +25,8 @@ generate: aTCFunction on: aModuleEmitter
 	self checkABI: function functionType.
 	self checkReturnType: self returnType.
 	names := self parameterNames.
-	translated := LTNativeLocalForwarding new optimize: aTCFunction
+	translated := LTNativeConstantPropagation new optimize: aTCFunction.
+	translated := LTNativeLocalForwarding new optimize: translated
 		parameters: (names with: function functionType parameterTypes collect: [:name :type | name -> type]).
 	optimizer := LTNativeLoopOptimizer new.
 	translated := optimizer optimize: translated parameters: names.
