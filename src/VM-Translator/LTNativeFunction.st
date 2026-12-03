@@ -1,5 +1,5 @@
 Object subclass: #LTNativeFunction
-	instanceVariableNames: 'module function stream prefix labelCounter returnLabel breakLabel entryGuard types locations parameters incomingLocations weights addressed staticTables hasCalls savedRegisters localBytes frameBytes temporaryBytes maximumTemporaryBytes callerHomes callerSites callerSlots'
+	instanceVariableNames: 'module function stream prefix labelCounter returnLabel breakLabel entryGuard types locations parameters incomingLocations weights addressed staticTables hasCalls savedRegisters localBytes frameBytes temporaryBytes maximumTemporaryBytes callerHomes callerSites callerSlots stackForwarding'
 	classVariableNames: ''
 	package: 'VM-Translator'!
 
@@ -30,6 +30,7 @@ generate: aTCFunction on: aModuleEmitter
 	optimizer := LTNativeLoopOptimizer new.
 	translated := optimizer optimize: translated parameters: names.
 	self allocate: translated coldNames: optimizer captureNames.
+	self prepareStackForwarding.
 	stream := WriteStream on: String new.
 	self statement: (self extractEntryGuardFrom: translated).
 	temporaryBytes = 0 ifFalse: [self error: 'unbalanced expression stack'].
@@ -39,6 +40,7 @@ generate: aTCFunction on: aModuleEmitter
 	self emitStaticTables.
 	self emit: '.size ' , function cName , ', .-' , function cName.
 	assembly := stream contents.
+	stackForwarding reset.
 	stream := WriteStream on: String new.
 	self prologue.
 	^stream contents , assembly
@@ -342,10 +344,28 @@ roundUp: bytes to: alignment
 ! !
 
 !LTNativeFunction methodsFor: 'output'!
+prepareStackForwarding
+	| private untrusted |
+	private := Set new.
+	untrusted := Set new.
+	locations keysAndValuesDo: [:name :operand |
+		(operand beginsWith: '-') ifTrue: [
+			((addressed includes: name) not and: [self canAllocateRegisterFor: (types at: name)])
+				ifTrue: [private add: operand]
+				ifFalse: [untrusted add: operand]]].
+	untrusted do: [:slot | private remove: slot ifAbsent: []].
+	stackForwarding := LTNativeStackForwarding new privateSlots: private
+!
 emit: aString
+	stackForwarding ifNotNil: [stackForwarding reset].
+	self emitMove: aString
+!
+emitMove: aString
+	"Known moves update the forwarding state before writing."
 	stream tab; nextPutAll: aString; lf
 !
 label: aString
+	stackForwarding ifNotNil: [stackForwarding reset].
 	stream nextPutAll: aString; nextPut: $:; lf
 !
 freshLabel
@@ -366,12 +386,15 @@ module
 	^module
 !
 pushRax
+	| slot |
 	temporaryBytes := temporaryBytes + 8.
 	maximumTemporaryBytes := maximumTemporaryBytes max: temporaryBytes.
-	self emit: 'movq %rax, ' , self currentTemporary
+	slot := self currentTemporary.
+	stackForwarding ifNotNil: [stackForwarding storePrivate: '%rax' at: slot bytes: 8].
+	self emitMove: 'movq %rax, ' , slot
 !
 popInto: aString
-	self emit: 'movq ' , self currentTemporary , ', ' , aString.
+	self loadWordFrom: self currentTemporary into: aString.
 	temporaryBytes := temporaryBytes - 8
 !
 currentTemporary
@@ -421,7 +444,7 @@ readVariable: aCVarRef
 	loc isNil ifTrue: [
 		self addressOfVariable: aCVarRef.
 		loc := '(%rax)'].
-	(loc beginsWith: '%') ifTrue: [^self emit: 'movq ' , loc , ', %rax'].
+	(loc beginsWith: '%') ifTrue: [^self loadWordFrom: loc into: '%rax'].
 	self loadType: type from: loc
 !
 addressOfVariable: aCVarRef
@@ -450,7 +473,7 @@ storeNormalizedVariable: aCVarRef
 		(aCVarRef isGlobalReference not and: [types includesKey: aCVarRef name]) ifTrue: [self error: 'local has no storage: ' , aCVarRef name].
 		self symbolAddress: (module symbolForVariable: aCVarRef) into: '%r11'.
 		loc := '(%r11)'].
-	(loc beginsWith: '%') ifTrue: [^self emit: 'movq %rax, ' , loc].
+	(loc beginsWith: '%') ifTrue: [^self loadWordFrom: '%rax' into: loc].
 	self storeType: (self variableType: aCVarRef) to: loc
 !
 symbolAddress: name into: register
@@ -495,12 +518,11 @@ loadType: type from: source
 	^self loadType: type from: source into: '%rax'
 !
 loadType: type from: source into: destination
-	| bytes signed instruction dest |
+	| bytes signed instruction dest operand |
 	self requireScalarType: type.
 	bytes := type size.
-	bytes = 8 ifTrue: [
-		source = destination ifFalse: [self emit: 'movq ' , source , ', ' , destination].
-		^self].
+	bytes = 8 ifTrue: [^self loadWordFrom: source into: destination].
+	operand := self forwardLoad: source bytes: bytes into: destination.
 	signed := type isInteger and: [type isSigned].
 	dest := destination.
 	instruction := bytes = 4
@@ -510,7 +532,18 @@ loadType: type from: source into: destination
 		ifFalse: [bytes = 2
 			ifTrue: [signed ifTrue: ['movswq'] ifFalse: ['movzwq']]
 			ifFalse: [signed ifTrue: ['movsbq'] ifFalse: ['movzbq']]].
-	self emit: instruction , ' ' , (self register: source bytes: bytes) , ', ' , dest
+	self emitMove: instruction , ' ' , (self register: operand bytes: bytes) , ', ' , dest
+!
+loadWordFrom: source into: destination
+	| operand |
+	source = destination ifTrue: [^self].
+	operand := self forwardLoad: source bytes: 8 into: destination.
+	operand = destination ifFalse: [self emitMove: 'movq ' , operand , ', ' , destination]
+!
+forwardLoad: source bytes: bytes into: destination
+	^stackForwarding
+		ifNil: [source]
+		ifNotNil: [stackForwarding load: source bytes: bytes into: destination]
 !
 storeType: type to: destination
 	^self storeType: type from: '%rax' to: destination
@@ -519,7 +552,8 @@ storeType: type from: source to: destination
 	| bytes |
 	self requireScalarType: type.
 	bytes := type size.
-	self emit: 'mov' , (self suffixForBytes: bytes) , ' ' ,
+	stackForwarding ifNotNil: [stackForwarding store: source bytes: bytes to: destination].
+	self emitMove: 'mov' , (self suffixForBytes: bytes) , ' ' ,
 		(self register: source bytes: bytes) , ', ' , (self register: destination bytes: bytes)
 !
 suffixForBytes: bytes
