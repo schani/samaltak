@@ -55,6 +55,8 @@ The headless executable shares repeated statement-position inline expansions thr
 
 With the bootstrap inputs built, `make native-headless-vm` builds the executable and `make test-native-headless` also runs the smoke. The smoke checks the primitive table, GC and a traced core FFI call under the interpreter, baseline JIT and optimizing JIT. Use `--diagnose` to report lowering errors without linking.
 
+After `make fresh-image` and `make native-headless-vm`, run `make test-native-selfhost` to check the existing builds. Both VMs compile the headless VM from the development image without loading sources. The test compares their complete assembly and relinks the native output with the production linker recipe to reproduce the native ELF byte for byte. It is opt-in and requires the same GNU binutils and glibc inputs as the original link.
+
 ## Correctness and performance
 
 ```sh

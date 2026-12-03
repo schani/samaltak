@@ -56,6 +56,10 @@ native-headless-vm:
 test-native-headless: native-headless-vm
 	tests/vm/native_headless_smoke.sh "$(NATIVE_HEADLESS_VM)" "$(OUT)/samaltak.image"
 
+# Check existing bootstrap, image and native build without rebuilding them.
+test-native-selfhost:
+	tests/vm/native_selfhost_test.sh "$(VM)" "$(NATIVE_HEADLESS_VM)" "$(OUT)/samaltak.image"
+
 test-native-lowtalk: fresh-image
 	python3 tests/vm/native_code_size_test.py
 	tests/st_suite.sh "$(OUT)/samaltak.image" -- LTNativeAllocationTest LTNativeConstantPropagationTest LTNativeStackForwardingTest LTNativeLocalForwardingTest LTNativeLoopOptimizerTest LTNativeInlineExitsTest LTNativeControlTest
@@ -381,7 +385,7 @@ clean:
 	$(MAKE) -C vm clean
 	rm -rf build vm/build/ffi-test-exports vm/build/ffi-no-platform
 
-.PHONY: native-lowtalk test-native-lowtalk bench-native-lowtalk native-headless-vm test-native-headless
+.PHONY: native-lowtalk test-native-lowtalk bench-native-lowtalk native-headless-vm test-native-headless test-native-selfhost
 .PHONY: all vm seed image fresh-image run translate uefi uefi-run uefi-boot uefi-ui uefi-control test-uefi test-uefi-nic test-vm test-jit test-jit-none test-jit-baseline test-jit-opt test-jit-deopt test-jit-cache test-core test-tools test video mindblown-video jit-video clean
 
 .PHONY: test-ffi-bigint-owned test-ffi-gpu-paged test-ffi-headless test-ffi-no-platform test-ffi-display
