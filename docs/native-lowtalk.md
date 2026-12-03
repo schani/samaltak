@@ -69,20 +69,20 @@ CC=gcc python3 tests/vm/native_lowtalk_test.py build/samaltak.image vm/build/sam
 CC=gcc python3 tests/vm/native_lowtalk_byte_search_test.py build/samaltak.image vm/build/samaltak --size-only
 ```
 
-Both comparisons measured native compiler `4b69dd9` on AMD EPYC 7B13 against GCC 12.2.0.
+Both comparisons measured native compiler `890b3fc` on AMD EPYC 7B13 against GCC 12.2.0.
 
-Both module runs used 11 alternating pairs on CPU 0 with C `-O2`. The gate fails a workload if its native median exceeds 1.05 times its C median. Six of eight workloads passed both runs. Scalar hit and vector tail hit missed both.
+Both module runs used 11 alternating pairs on CPU 0 with C `-O2`. The gate fails a workload if its native median exceeds 1.05 times its C median. Five of eight workloads passed both runs. Scalar hit and vector tail hit missed both; false candidates missed once.
 
 | Workload | Native CPU time vs C, run 1 | Run 2 |
 | --- | ---: | ---: |
-| mix | +0.0% | -0.0% |
-| partition | +2.1% | +2.2% |
-| tree | +2.6% | +1.8% |
-| `ByteSearch` scalar hit | +38.2% | +38.1% |
-| vector tail hit | +17.2% | +18.1% |
-| long miss | -15.0% | -18.5% |
-| false candidates | +3.2% | +3.9% |
-| short middle | -28.6% | -28.1% |
+| mix | -0.1% | -0.1% |
+| partition | +2.4% | +2.1% |
+| tree | +1.4% | +1.9% |
+| `ByteSearch` scalar hit | +18.6% | +19.0% |
+| vector tail hit | +8.7% | +8.8% |
+| long miss | -12.9% | -13.5% |
+| false candidates | -1.7% | +5.8% |
+| short middle | -28.9% | -28.9% |
 
 ### Whole-VM comparison
 
@@ -102,11 +102,11 @@ The full headless comparison (not mixed) used five alternating pairs per mode on
 
 | Mode (median CPU ms, C / native) | Warm Storage | Warm Richards | Cold methods | Whole process |
 | --- | ---: | ---: | ---: | ---: |
-| Interpreter | 79.26 / 141.97 | 93.94 / 148.86 | 0.38 / 0.60 | 347.95 / 554.30 |
-| Baseline JIT | 21.41 / 21.60 | 18.30 / 18.21 | 3.28 / 5.51 | 137.33 / 171.29 |
-| Eager optimizing JIT | 16.09 / 17.01 | 17.89 / 18.89 | 14.51 / 25.00 | 229.36 / 343.68 |
+| Interpreter | 77.99 / 138.05 | 94.91 / 150.36 | 0.39 / 0.60 | 351.37 / 552.58 |
+| Baseline JIT | 21.28 / 21.48 | 18.46 / 18.23 | 3.19 / 5.17 | 137.08 / 170.04 |
+| Eager optimizing JIT | 15.77 / 16.56 | 21.45 / 19.25 | 15.10 / 25.33 | 237.25 / 347.82 |
 
-Warm Storage and Richards passed under the baseline JIT. The other seven phases missed the speed gate in this run. An 11-pair repeat on CPU 0 also passed eager Richards (1.2% faster than GCC); eager Storage remained 5.7% slower.
+Warm Storage and Richards passed under the baseline JIT, as did Richards under the eager JIT. Eager Storage missed narrowly (16,564 vs 15,773 µs, +5.015%); it passed in an 11-pair repeat on CPU 0 (+2.87%). The interpreter and both JITs’ cold phases remained over the speed limit.
 
 ### Code-size metric
 
@@ -117,10 +117,10 @@ python3 vm/tests/bench/native-headless.py --size-only vm/build/headless-c/samalt
 python3 tests/vm/native_code_size_test.py
 ```
 
-Size for native compiler `4b69dd9` against GCC 12.2.0 (bytes, GCC / native):
+Size for native compiler `890b3fc` against GCC 12.2.0 (bytes, GCC / native):
 
 | Comparison | Executable sections | Change | Size gate | `.text` | Stripped file |
 | --- | ---: | ---: | --- | ---: | ---: |
 | Kernels object | 2,932 / 3,330 | +13.57% | Pass | 2,932 / 3,330 | 3,880 / 3,824 |
-| ByteSearch object | 880 / 1,071 | +21.70% | Fail | 880 / 1,071 | 1,664 / 1,568 |
-| Headless VM | 1,300,904 / 1,449,545 | +11.43% | Pass | 1,299,776 / 1,448,377 | 1,411,296 / 1,505,288 |
+| ByteSearch object | 880 / 974 | +10.68% | Pass | 880 / 974 | 1,664 / 1,472 |
+| Headless VM | 1,300,904 / 1,414,499 | +8.73% | Pass | 1,299,776 / 1,413,331 | 1,411,296 / 1,472,520 |
