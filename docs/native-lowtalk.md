@@ -65,7 +65,16 @@ python3 tests/vm/native_lowtalk_test.py build/samaltak.image vm/build/samaltak -
 python3 tests/vm/native_lowtalk_byte_search_test.py build/samaltak.image vm/build/samaltak --bench
 ```
 
-`ByteSearch` still misses the 5% gate.
+Both comparisons measured `e057989` on AMD EPYC 7B13, with GCC 12.2.0 for the C builds; in two checked module runs (11 alternating pairs each, CPU 0, C `-O2`), the kernels met the original 5% gate but every `ByteSearch` workload missed it.
+
+| Workload | Native CPU time vs C, run 1 | Run 2 |
+| --- | ---: | ---: |
+| mix / partition / tree | ≈0% / +2.1% / +3.5% | ≈0% / +2.1% / +3.7% |
+| `ByteSearch` scalar hit | +38.0% | +38.1% |
+| vector tail hit | +70.6% | +72.1% |
+| long miss | +90.4% | +92.4% |
+| false candidates | +44.8% | +43.6% |
+| short middle | +6.9% | +7.3% |
 
 ### Whole-VM comparison
 
@@ -75,7 +84,15 @@ With the native headless executable built above, choose an allowed CPU in place 
 make -C vm BUILD=build/headless-c NO_PLATFORM=1 NO_PGO=1
 python3 vm/tests/bench/native-headless.py build/samaltak.image \
   vm/build/headless-c/samaltak build/samaltak-native \
-  --bootstrap vm/build/samaltak --cpu 0 --mode none --mode opt
+  --bootstrap vm/build/samaltak --cpu 0 --pairs 5
 ```
 
-The bootstrap loads the checked-in AWFY workloads into a temporary image shared by both VMs. Omit `--bootstrap` for an image that already has them. The runner checks Storage, Richards and cold method execution, reports each JIT mode separately and distinguishes timed work from whole-process CPU time. These workloads are not the mixed VM smoke.
+The bootstrap loads the checked-in AWFY workloads into a temporary image shared by both VMs. Omit `--bootstrap` for an image that already has them. The runner checks Storage, Richards and cold method execution, reports each JIT mode separately and distinguishes timed work from whole-process CPU time.
+
+The full headless comparison (not mixed) used five alternating pairs per mode on CPU 1, with the same image and settings and C built at `-O2 -flto=auto` without PGO; the cold phase measures first sends to 512 new methods, including JIT compilation when enabled.
+
+| Mode (median CPU ms, C / native) | Warm Storage | Warm Richards | Cold methods | Whole process |
+| --- | ---: | ---: | ---: | ---: |
+| Interpreter | 79.36 / 269.34 | 93.30 / 389.30 | 0.44 / 1.31 | 352.32 / 1182.24 |
+| Baseline JIT | 21.51 / 20.75 | 18.39 / 18.08 | 3.11 / 8.41 | 138.18 / 268.24 |
+| Eager optimizing JIT | 16.00 / 17.20 | 18.18 / 24.64 | 15.76 / 46.13 | 242.21 / 543.72 |
