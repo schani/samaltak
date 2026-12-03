@@ -88,6 +88,7 @@ python3 vm/tests/bench/native-headless.py build/samaltak.image \
 ```
 
 The bootstrap loads the checked-in AWFY workloads into a temporary image shared by both VMs. Omit `--bootstrap` for an image that already has them. The runner checks Storage, Richards and cold method execution, reports each JIT mode separately and distinguishes timed work from whole-process CPU time.
+Add `--check` to fail if any selected mode's native phase CPU-time median exceeds GCC's by more than 5%; paired deltas and whole-process time are informational.
 
 The full headless comparison (not mixed) used five alternating pairs per mode on CPU 1, with the same image and settings and C built at `-O2 -flto=auto` without PGO; the cold phase measures first sends to 512 new methods, including JIT compilation when enabled.
 

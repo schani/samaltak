@@ -67,6 +67,7 @@ def compare(args, image):
     lanes = {"C": args.reference.resolve(), "native": args.native.resolve()}
     print(f"# cpu={args.cpu} image={image} C={lanes['C']} native={lanes['native']}")
     print("pair,mode,vm,phase,cpu_us,scavenges,allocated_bytes,baseline_methods,opt_methods", flush=True)
+    over_budget = []
     for mode in dict.fromkeys(args.mode or MODES):
         times = {lane: {phase: [] for phase in (*PHASES, "process")} for lane in lanes}
         for pair in range(args.pairs):
@@ -82,6 +83,9 @@ def compare(args, image):
             delta = median(n / c - 1 for c, n in zip(times["C"][phase], times["native"][phase]))
             print(f"# {mode} {phase}: C {c / 1000:.2f} ms, native {native / 1000:.2f} ms "
                   f"({delta * 100:+.1f}% median paired delta, {args.pairs} pairs)", flush=True)
+            if phase in PHASES and native / c > 1.05:
+                over_budget.append(f"{mode} {phase}: native {native} us, GCC {c} us")
+    return over_budget
 
 
 def main():
@@ -93,6 +97,8 @@ def main():
     parser.add_argument("--bootstrap", type=Path, help="normal VM to preload AWFY into a temporary image once")
     parser.add_argument("--pairs", type=int, default=7)
     parser.add_argument("--mode", choices=MODES, action="append", help="repeat to select modes (default: all)")
+    parser.add_argument("--check", action="store_true",
+                        help="fail if any native phase CPU-time median exceeds GCC's by >5%% (excludes process time)")
     args = parser.parse_args()
     if not 1 <= args.pairs <= 50:
         parser.error("--pairs must be between 1 and 50")
@@ -111,7 +117,10 @@ def main():
             output = Path(work) / "awfy.image"
             prepare(args.bootstrap, image, output)
             image = output
-        compare(args, image)
+        over_budget = compare(args, image)
+    if args.check and over_budget:
+        parser.exit(1, "native headless --check: phase CPU-time medians >5% slower than GCC:\n"
+                    + "\n".join(over_budget) + "\n")
 
 
 if __name__ == "__main__":
