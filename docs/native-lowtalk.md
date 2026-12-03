@@ -67,16 +67,20 @@ python3 tests/vm/native_lowtalk_test.py build/samaltak.image vm/build/samaltak -
 python3 tests/vm/native_lowtalk_byte_search_test.py build/samaltak.image vm/build/samaltak --bench
 ```
 
-Both comparisons measured `e057989` on AMD EPYC 7B13, with GCC 12.2.0 for the C builds; in two checked module runs (11 alternating pairs each, CPU 0, C `-O2`), the kernels met the original 5% gate but every `ByteSearch` workload missed it.
+Both comparisons measured native compiler `4730086` on AMD EPYC 7B13 against GCC 12.2.0. The native backend forwards single-use locals within basic blocks and promotes profitable locals to caller-saved registers.
+
+Both module runs used 11 alternating pairs on CPU 0 with C `-O2`. The gate fails a workload if its native median exceeds 1.05 times its C median. All three kernels and `ByteSearch` short middle passed both runs; the other four searches missed both.
 
 | Workload | Native CPU time vs C, run 1 | Run 2 |
 | --- | ---: | ---: |
-| mix / partition / tree | ≈0% / +2.1% / +3.5% | ≈0% / +2.1% / +3.7% |
-| `ByteSearch` scalar hit | +38.0% | +38.1% |
-| vector tail hit | +70.6% | +72.1% |
-| long miss | +90.4% | +92.4% |
-| false candidates | +44.8% | +43.6% |
-| short middle | +6.9% | +7.3% |
+| mix | +0.0% | -0.0% |
+| partition | +2.0% | +2.3% |
+| tree | +3.7% | +4.0% |
+| `ByteSearch` scalar hit | +33.5% | +33.4% |
+| vector tail hit | +39.8% | +39.8% |
+| long miss | +35.6% | +37.7% |
+| false candidates | +21.9% | +34.3% |
+| short middle | +2.0% | +1.8% |
 
 ### Whole-VM comparison
 
@@ -96,6 +100,8 @@ The full headless comparison (not mixed) used five alternating pairs per mode on
 
 | Mode (median CPU ms, C / native) | Warm Storage | Warm Richards | Cold methods | Whole process |
 | --- | ---: | ---: | ---: | ---: |
-| Interpreter | 79.36 / 269.34 | 93.30 / 389.30 | 0.44 / 1.31 | 352.32 / 1182.24 |
-| Baseline JIT | 21.51 / 20.75 | 18.39 / 18.08 | 3.11 / 8.41 | 138.18 / 268.24 |
-| Eager optimizing JIT | 16.00 / 17.20 | 18.18 / 24.64 | 15.76 / 46.13 | 242.21 / 543.72 |
+| Interpreter | 80.18 / 222.46 | 93.27 / 260.43 | 0.41 / 1.13 | 348.64 / 877.88 |
+| Baseline JIT | 21.35 / 20.73 | 18.51 / 18.36 | 3.30 / 8.63 | 137.45 / 184.12 |
+| Eager optimizing JIT | 16.21 / 16.82 | 21.21 / 24.09 | 14.63 / 33.24 | 236.93 / 398.24 |
+
+Warm Storage and Richards passed with baseline JIT, as did warm Storage with eager optimizing JIT. Six of nine timed phases missed the 5% gate, so whole-VM parity was not reached.
