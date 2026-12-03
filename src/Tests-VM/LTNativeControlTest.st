@@ -41,8 +41,8 @@ testComputedGoto
 		self assert: (assembly includesSubstring: 'jmp *(%rcx,%rax,8)').
 		self assert: (assembly includesSubstring: '.quad .Llt.fn.lt_dispatch_probe.label.first').
 		self assert: (assembly includesSubstring: '.quad .Llt.fn.lt_dispatch_probe.label.second').
-		change := assembly indexOfSubCollection: 'subq $37,'.
-		change = 0 ifTrue: [change := assembly indexOfSubCollection: 'leaq -37('].
+		change := assembly indexOfSubCollection: 'subl $37,'.
+		change = 0 ifTrue: [change := assembly indexOfSubCollection: 'leal -37('].
 		self assert: change > 0.
 		self assert: change < (assembly indexOfSubCollection: extend)].
 	update := self assignmentTo: targets value: (CBinary operator: '+' left: targets
