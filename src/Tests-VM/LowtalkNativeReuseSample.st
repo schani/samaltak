@@ -1,11 +1,11 @@
 VMModule subclass: #LowtalkNativeReuseSample
-	instanceVariableNames: 'sse'
+	instanceVariableNames: 'sse builtins'
 	classVariableNames: ''
 	package: 'Tests-VM'!
 
 !LowtalkNativeReuseSample class methodsFor: 'declaring'!
 declarations
-	^#((sse Sse2))
+	^#((sse Sse2) (builtins Builtins))
 ! !
 
 !LowtalkNativeReuseSample methodsFor: 'operands'!
@@ -46,6 +46,22 @@ ltReuseMasks: bytes lane: lane
 	wide := (sse movemask: matching) asUInt64.
 	narrow := (sse movemask: matching) asInt8.
 	^wide asInt64 * 256 + narrow asInt64
+!
+ltReuseCtz32: n
+	<export>
+	<var: #n type: 'uint64_t'>
+	<returns: 'int'>
+	| low |
+	low := n asUInt32.
+	low = 0 ifTrue: [^32].
+	^builtins ctz: low
+!
+ltReuseCtz64: n
+	<export>
+	<var: #n type: 'uint64_t'>
+	<returns: 'int'>
+	n = 0 ifTrue: [^64].
+	^builtins ctz64: n
 !
 ltReuseStore: n into: data
 	<export>

@@ -1,5 +1,5 @@
 Object subclass: #LTNativeLoopOptimizer
-	instanceVariableNames: 'locals names automatic parameters addressed incomingJumps dynamicJump hasLoop reads serial factored captureNames'
+	instanceVariableNames: 'locals names automatic parameters addressed incomingJumps dynamicJump hasLoop reads serial factored captureNames storage rejectCycles'
 	classVariableNames: ''
 	package: 'VM-Translator'!
 
@@ -13,16 +13,23 @@ optimize: aTCFunction parameters: parameterNames
 	names := (locals collect: [:d | d name]) asSet.
 	names addAll: parameterNames.
 	parameters := parameterNames asSet.
+	storage := Dictionary new.
+	translated function ifNotNil: [:function |
+		parameterNames with: function functionType parameterTypes do: [:name :type | storage at: name put: type]].
 	automatic := parameters copy.
-	locals do: [:d | d isStatic ifFalse: [automatic add: d name]].
+	locals do: [:d |
+		d isStatic
+			ifTrue: [(d initializer class == CDispatchTable) ifTrue: [names addAll: d initializer labels]]
+			ifFalse: [automatic add: d name. storage at: d name put: d type]].
 	addressed := Set new.
 	incomingJumps := Dictionary new.
 	dynamicJump := false.
+	rejectCycles := true.
 	hasLoop := false.
 	reads := Dictionary new.
 	serial := 0.
 	captureNames := OrderedCollection new.
-	LTNativeTreeTransform visit: translated body do: [:node | self record: node].
+	self recordTree: translated body.
 	hasLoop ifFalse: [^translated].
 	body := self optimizeNode: translated body.
 	body == translated body ifTrue: [^translated].
@@ -87,6 +94,7 @@ optimizeLoop: loop assigned: assigned
 			ifTrue: [CFor init: init condition: condition step: step body: body]
 			ifFalse: [CWhile condition: condition body: body]].
 	result := self optimizeNode: result.
+	result := self reuseOnRejectIn: result invariant: invariant.
 	reference ifNil: [^result].
 	^CBlock new
 		add: (CExprStatement expression: (CBinary operator: '=' left: reference right: best second type: reference type));
@@ -125,26 +133,138 @@ replace: key by: reference in: node invariant: invariant
 	(self keyOf: node invariant: invariant) = key ifTrue: [^reference].
 	^LTNativeTreeTransform map: node using: [:child | self replace: key by: reference in: child invariant: invariant]
 !
-newTemporaryOf: type
+freshInvariantName
 	| name |
 	[serial := serial + 1.
 	name := '__lt_invariant_' , serial printString.
 	names includes: name] whileTrue.
 	names add: name.
+	^name
+!
+newTemporaryOf: type
+	| name |
+	name := self freshInvariantName.
 	captureNames add: name.
 	locals add: (CDeclaration name: name type: type initializer: nil).
 	^CVarRef name: name type: type
 ! !
 
+!LTNativeLoopOptimizer methodsFor: 'read-only reject cycles'!
+reuseOnRejectIn: loop invariant: invariant
+	"Reuse a load only on a read-only mismatch backedge. A match can clobber memory."
+	| test match bound init step load use capture exit reject skip run |
+	(rejectCycles and: [dynamicJump not and: [loop class == CFor]]) ifFalse: [^loop].
+	match := loop body.
+	[match class == CBlock and: [match statements size = 1]] whileTrue: [match := match statements first].
+	(match class == CIf and: [match elseBlock isNil or: [match elseBlock isEmpty]]) ifFalse: [^loop].
+	init := loop init.
+	step := loop step.
+	bound := loop condition.
+	((self privateInduction: init operators: #('=')) and: [
+		(self privateInduction: step operators: #('=' '+=' '-=')) and: [
+			init left name = step left name and: [self rejectCycleBound: bound]]]) ifFalse: [^loop].
+	test := match condition.
+	(test class == CBinary and: [(#('==' '!!=') includes: test operator) and: [
+		(self plainIndexedRead: test left) and: [(self plainIndexedRead: test right) and: [
+			test left type sameAs: test right type]]]]) ifFalse: [^loop].
+	load := self fixedRead: test left in: invariant.
+	load ifNil: [load := self fixedRead: test right in: invariant].
+	load ifNil: [^loop].
+	use := self newTemporaryOf: load type.
+	captureNames removeLast.
+	capture := CExprStatement expression: (CBinary operator: '=' left: use right: load type: use type).
+	exit := self freshInvariantName.
+	reject := self oppositeOf: test left: (load == test left ifTrue: [use] ifFalse: [test left])
+		right: (load == test right ifTrue: [use] ifFalse: [test right]).
+	skip := CBlock new
+		add: (CExprStatement expression: step);
+		add: (CIf condition: (self oppositeOf: bound left: bound left right: bound right)
+			then: (CBlock with: (CGoto label: exit)) else: nil);
+		yourself.
+	run := CBlock new
+		add: capture;
+		add: (CWhile condition: reject body: skip);
+		add: match thenBlock;
+		add: (CExprStatement expression: step);
+		yourself.
+	^CBlock new
+		add: (CExprStatement expression: init);
+		add: (CWhile condition: bound body: run);
+		add: (CLabel name: exit);
+		yourself
+!
+privateInduction: assignment operators: operators
+	^assignment class == CBinary and: [(operators includes: assignment operator) and: [
+		(assignment left class == CVarRef and: [self privateInteger: assignment left]) and: [
+			self privateInteger: assignment right]]]
+!
+rejectCycleBound: comparison
+	^comparison class == CBinary and: [(#('==' '!!=' '<' '<=' '>' '>=') includes: comparison operator) and: [
+		(self privateInteger: comparison left) and: [self privateInteger: comparison right]]]
+!
+privateInteger: node
+	(node type isInteger and: [self isOrdinaryWord: node type]) ifFalse: [^false].
+	node class == CConst ifTrue: [^node value isInteger].
+	^self privateVariable: node
+!
+privateVariable: node
+	| type |
+	(self isLocal: node) ifFalse: [^false].
+	(addressed includes: node name) ifTrue: [^false].
+	type := storage at: node name ifAbsent: [^false].
+	^type = node type and: [self isOrdinaryWord: type]
+!
+isOrdinaryWord: type
+	| base |
+	(self isWord: type) ifFalse: [^false].
+	base := type.
+	[
+		((base name beginsWith: 'atomic_') or: [
+			(base name includesSubstring: '_Atomic') or: [base name includesSubstring: 'volatile']]) ifTrue: [^false].
+		base isKindOf: CTypedefType
+	] whileTrue: [base := base base].
+	^true
+!
+plainIndexedRead: node
+	| type base |
+	node class == CIndex ifFalse: [^false].
+	type := node type.
+	base := node base.
+	^(type isInteger and: [#(1 2) includes: type size]) and: [
+		(self isOrdinaryWord: type) and: [
+			(base type isPointer and: [self privateVariable: base]) and: [
+				((self isOrdinaryWord: base type target) and: [type sameAs: base type target]) and: [
+					self privateInteger: node index]]]]
+!
+fixedRead: node in: invariant
+	^(node index class == CConst and: [invariant includes: node base name]) ifTrue: [node] ifFalse: [nil]
+!
+oppositeOf: comparison left: left right: right
+	| pair |
+	pair := #(('==' '!!=') ('!!=' '==') ('<' '>=') ('<=' '>') ('>' '<=') ('>=' '<'))
+		detect: [:each | each first = comparison operator].
+	^CBinary operator: pair last left: left right: right type: comparison type
+! !
+
 !LTNativeLoopOptimizer methodsFor: 'facts'!
+recordTree: node
+	self record: node.
+	LTNativeTreeTransform map: node using: [:child | self recordTree: child. child]
+		ifUnknown: [rejectCycles := false. node]
+!
 record: node
+	(node isKindOf: CRaw) ifTrue: [rejectCycles := false].
+	"An unmarked variable can still resolve to a module symbol."
+	(node isKindOf: CVarRef) ifTrue: [names add: node name].
 	((node isKindOf: CFor) or: [node isKindOf: CWhile]) ifTrue: [hasLoop := true].
 	(node isKindOf: CUnary) ifTrue: [
 		(node operator = '&' and: [self isLocal: node operand]) ifTrue: [
 			addressed add: node operand name]].
+	(node class == CLabel) ifTrue: [names add: node name].
+	(node class == CLabelAddress) ifTrue: [names add: node targetLabel].
 	(node isKindOf: CGoto) ifTrue: [
 		node computed
-			ifNil: [(incomingJumps at: node label ifAbsentPut: [OrderedCollection new]) add: node]
+			ifNil: [names add: node label. (incomingJumps at: node label ifAbsentPut: [OrderedCollection new]) add: node]
 			ifNotNil: [dynamicJump := true]].
 	(self isLocal: node) ifTrue: [
 		reads at: node name put: (reads at: node name ifAbsent: [0]) + 1]

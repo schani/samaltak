@@ -880,12 +880,16 @@ compareExpression: aNode
 !
 narrowMemoryComparison: aNode
 	"Equal narrow representations preserve the ordering of C's integer promotions."
-	| left right type memory swap destination value |
+	| left right type memory swap destination value home |
 	left := aNode left.
 	right := aNode right.
 	type := left type.
 	(type isInteger and: [right type isInteger and: [
 		(#(1 2) includes: type size) and: [type sameAs: right type]]]) ifFalse: [^nil].
+	home := self narrowCompareHome: left ofType: type.
+	home notNil ifTrue: [^self narrowComparison: aNode home: home memory: right reversed: false].
+	home := self narrowCompareHome: right ofType: type.
+	home notNil ifTrue: [^self narrowComparison: aNode home: home memory: left reversed: true].
 	((self isIndirectScalar: left) and: [self isIndirectScalar: right]) ifFalse: [^nil].
 	((type sameAs: (self storageTypeOfExpression: left)) and: [
 		type sameAs: (self storageTypeOfExpression: right)]) ifFalse: [^nil].
@@ -905,6 +909,21 @@ narrowMemoryComparison: aNode
 	self emit: 'cmp' , (self suffixForBytes: type size) , ' ' , memory , ', ' ,
 		(self register: destination bytes: type size).
 	^self expressionConditionFor: aNode operator signed: type isSigned reversed: swap
+!
+narrowCompareHome: node ofType: type
+	node class == CVarRef ifFalse: [^nil].
+	((self variableType: node) sameAs: type) ifFalse: [^nil].
+	^self registerOfVariable: node
+!
+narrowComparison: comparison home: register memory: node reversed: reverse
+	| type operand |
+	type := comparison left type.
+	((self isIndirectScalar: node) and: [type sameAs: (self storageTypeOfExpression: node)]) ifFalse: [^nil].
+	operand := self registerMemoryOperandOf: node.
+	operand ifNil: [^nil].
+	self emit: 'cmp' , (self suffixForBytes: type size) , ' ' , operand , ', ' ,
+		(self register: register bytes: type size).
+	^self expressionConditionFor: comparison operator signed: type isSigned reversed: reverse
 !
 isIndirectScalar: aNode
 	^aNode isPure and: [

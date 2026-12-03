@@ -1,6 +1,6 @@
 !LTNativeFunction methodsFor: 'intrinsics'!
 emitIntrinsic: aCCall
-	| name args overflow |
+	| name args overflow source bytes |
 	name := aCCall function.
 	name isString ifFalse: [^false].
 	args := aCCall arguments.
@@ -12,8 +12,11 @@ emitIntrinsic: aCCall
 			self popInto: '%rax'].
 		^true].
 	(name = '__builtin_ctz' or: [name = '__builtin_ctzll']) ifTrue: [
-		self expression: args first.
-		self emit: (name = '__builtin_ctz' ifTrue: ['bsfl %eax, %eax'] ifFalse: ['bsfq %rax, %rax']).
+		bytes := name = '__builtin_ctz' ifTrue: [4] ifFalse: [8].
+		source := self expressionRegister: args first width: bytes.
+		source ifNil: [self expression: args first. source := '%rax'].
+		self emit: 'bsf' , (self suffixForBytes: bytes) , ' ' ,
+			(self register: source bytes: bytes) , ', ' , (self register: '%rax' bytes: bytes).
 		^true].
 	name = '__builtin_unreachable' ifTrue: [self emitTerminal: 'ud2'. ^true].
 	name = '__sync_synchronize' ifTrue: [self emit: 'mfence'. ^true].

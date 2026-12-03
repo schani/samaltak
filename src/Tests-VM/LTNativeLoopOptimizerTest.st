@@ -141,3 +141,99 @@ testExternalJumpCannotBypassCapture
 	body := CBlock with: loop.
 	self assert: (self optimize: body parameters: #('value' 'run') locals: #()) body statements size equals: 2
 ! !
+
+!LTNativeLoopOptimizerTest methodsFor: 'read-only reject cycles'!
+rejectLoopWithNeedleType: needleType matching: match
+	| p last hay needle byte test |
+	p := self word: 'p'.
+	last := self word: 'last'.
+	hay := CVarRef name: 'hay' type: self pointer.
+	needle := CVarRef name: 'needle' type: needleType.
+	byte := self pointer target.
+	test := self binary: '==' left: (CIndex base: hay index: p type: byte)
+		right: (CIndex base: needle index: (self constant: 0) type: byte).
+	^CFor init: (self binary: '=' left: p right: (self constant: 0))
+		condition: (self binary: '<=' left: p right: last)
+		step: (self binary: '+=' left: p right: (self constant: 1))
+		body: (CBlock with: (CIf condition: test then: match else: nil))
+!
+optimizeRejectFixture: body needleType: needleType
+	^self optimize: body parameters: #('hay' 'needle' 'last') locals: {
+		CVarRef name: 'hay' type: self pointer.
+		CVarRef name: 'needle' type: needleType.
+		self word: 'last'. self word: 'p'}
+!
+testRejectCycleLeavesBreakInOuterLoop
+	| loop outer body stop |
+	stop := CBreak new.
+	loop := self rejectLoopWithNeedleType: self pointer matching: (CBlock with: stop).
+	body := (self optimizeRejectFixture: (CBlock with: loop) needleType: self pointer) body.
+	outer := body statements second.
+	self assert: outer class == CWhile.
+	self assert: outer body statements second class == CWhile.
+	self assert: outer body statements third == stop.
+	self assert: outer condition == loop condition
+!
+testExternalNamedOrComputedEntryRejectsLoadReuse
+	| loop body |
+	loop := self rejectLoopWithNeedleType: self pointer
+		matching: (CBlock new add: (CLabel name: 'inside'); add: CBreak new; yourself).
+	{CGoto label: 'inside'. CGoto computed: (self word: 'last')} do: [:jump |
+		body := CBlock new add: jump; add: loop; yourself.
+		self assert: (self optimizeRejectFixture: body needleType: self pointer) body == body]
+!
+testEscapedOrWrittenBaseRejectsLoadReuse
+	| needle address loop body |
+	needle := CVarRef name: 'needle' type: self pointer.
+	address := CUnary operator: '&' operand: needle type: (CPointerType to: self pointer).
+	loop := self rejectLoopWithNeedleType: self pointer matching: (CBlock with: CBreak new).
+	body := CBlock new add: (CExprStatement expression: address); add: loop; yourself.
+	self assert: (self optimizeRejectFixture: body needleType: self pointer) body == body.
+	loop := self rejectLoopWithNeedleType: self pointer matching: (CBlock with:
+		(self assignmentTo: needle value: (CVarRef name: 'hay' type: self pointer))).
+	body := CBlock with: loop.
+	self assert: (self optimizeRejectFixture: body needleType: self pointer) body == body
+!
+testEffectfulConditionOrStepRejectsLoadReuse
+	| loop effect altered body |
+	loop := self rejectLoopWithNeedleType: self pointer matching: (CBlock with: CBreak new).
+	effect := CCall function: 'effect' arguments: #() type: self word.
+	altered := CFor init: loop init
+		condition: (self binary: '<=' left: (self word: 'p') right: effect)
+		step: loop step body: loop body.
+	body := CBlock with: altered.
+	self assert: (self optimizeRejectFixture: body needleType: self pointer) body == body.
+	altered := CFor init: loop init condition: loop condition
+		step: (self binary: '+=' left: (self word: 'p') right: effect) body: loop body.
+	body := CBlock with: altered.
+	self assert: (self optimizeRejectFixture: body needleType: self pointer) body == body
+!
+testTypedAtomicOrVolatilePointeeRejectsLoadReuse
+	#('atomic_uchar' 'volatile uint8_t') do: [:name |
+		| alias pointer loop body |
+		alias := CTypedefType named: 'aliased_byte' for: (CIntegerType named: name size: 1 signed: false).
+		pointer := CPointerType to: alias.
+		loop := self rejectLoopWithNeedleType: pointer matching: (CBlock with: CBreak new).
+		body := CBlock with: loop.
+		self assert: (self optimizeRejectFixture: body needleType: pointer) body == body]
+! !
+
+!LTNativeLoopOptimizerTest methodsFor: 'read-only reject cycles'!
+testBareGlobalNameIsReserved
+	| loop body output |
+	loop := self rejectLoopWithNeedleType: self pointer matching: (CBlock with: CBreak new).
+	body := CBlock new add: loop;
+		add: (CReturn expression: (CVarRef name: '__lt_invariant_1' type: self pointer target));
+		yourself.
+	output := self optimizeRejectFixture: body needleType: self pointer.
+	self assert: output body statements second class == CWhile.
+	self deny: (output locals anySatisfy: [:decl | decl name = '__lt_invariant_1'])
+!
+testOpaqueRawDisablesLoadReuse
+	| loop body |
+	loop := self rejectLoopWithNeedleType: self pointer matching: (CBlock with: CBreak new).
+	body := CBlock new add: loop;
+		add: (CReturn expression: (CRaw pureText: 'PROT_EXEC' type: self word));
+		yourself.
+	self assert: (self optimizeRejectFixture: body needleType: self pointer) body == body
+! !
