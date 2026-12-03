@@ -391,7 +391,8 @@ directIntegerOperand: aNode type: type shift: shift
 	shift ifTrue: [^nil].
 	operand := self expressionRegister: aNode width: type size.
 	operand notNil ifTrue: [^self register: operand bytes: type size].
-	(aNode isVariable and: [aNode type size = type size]) ifTrue: [^self variableOperand: aNode].
+	(aNode isVariable and: [aNode type isScalar and: [aNode type size = type size]]) ifTrue: [
+		^self variableOperand: aNode].
 	^nil
 !
 integerOperandLeft: left right: right type: type shift: shift
@@ -714,7 +715,7 @@ expressionBoolean: aNode
 !
 compareExpression: aNode
 	"Set flags for the comparison and answer the x86 condition code."
-	| type operand op left leftReg value destination narrow |
+	| type operand op left leftReg value destination narrow memory |
 	narrow := self narrowMemoryComparison: aNode.
 	narrow notNil ifTrue: [^narrow].
 	left := aNode left.
@@ -732,6 +733,12 @@ compareExpression: aNode
 		self emit: 'test' , (self integerSuffix: type) , ' ' , destination , ', ' , destination.
 		^op = '<' ifTrue: ['ns'] ifFalse: ['s']].
 	operand := self directIntegerOperand: aNode right type: type shift: false.
+	(value notNil and: [operand notNil and: [
+		left isVariable and: [left isGlobalReference and: [left type isScalar and: [left type size = type size]]]]]) ifTrue: [
+		memory := self globalMemoryOperand: left.
+		memory notNil ifTrue: [
+			self emit: 'cmp' , (self integerSuffix: type) , ' ' , operand , ', ' , memory.
+			^self expressionConditionFor: op signed: type isSigned reversed: false]].
 	(leftReg notNil and: [operand notNil])
 		ifTrue: [destination := self register: leftReg bytes: type size]
 		ifFalse: [

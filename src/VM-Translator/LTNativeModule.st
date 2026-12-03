@@ -1,5 +1,5 @@
 Object subclass: #LTNativeModule
-	instanceVariableNames: 'translator ownModules ownFunctions functions nativeFunctions signatures libraries globals globalNames externalGlobals strings data'
+	instanceVariableNames: 'translator ownModules ownFunctions functions nativeFunctions signatures libraries globals globalNames externalGlobals strings data executable'
 	classVariableNames: ''
 	package: 'VM-Translator'!
 
@@ -89,6 +89,16 @@ checkModule: aModule
 		self fail: aModule name , ' has a C preamble']
 ! !
 
+!LTNativeModule methodsFor: 'linkage'!
+forExecutable
+	"Use only when linking a PIE, not a shared object."
+	executable := true.
+	^self
+!
+isExecutable
+	^executable == true
+! !
+
 !LTNativeModule methodsFor: 'symbols'!
 supportsOSOf: aClass
 	^aClass targetOS isNil or: [aClass targetOS = #linux]
@@ -128,6 +138,15 @@ symbolForVariable: aCVarRef
 	(origin isKindOf: TGlobal) ifFalse: [^aCVarRef name].
 	^globalNames at: origin ifAbsent: [
 		self fail: origin module name , '>>' , origin name , ' has no storage in this translation']
+!
+directGlobalSymbolFor: aCVarRef
+	| origin name |
+	origin := aCVarRef globalReference.
+	(origin isKindOf: TGlobal) ifFalse: [^nil].
+	origin type == aCVarRef type ifFalse: [^nil].
+	(origin isUsedOutside and: [self isExecutable not]) ifTrue: [^nil].
+	name := globalNames at: origin ifAbsent: [^nil].
+	^(self isExternGlobal: name) ifTrue: [nil] ifFalse: [name]
 !
 validateSymbol: aString
 	(aString isString and: [aString notEmpty and: [

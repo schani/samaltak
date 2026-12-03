@@ -11,7 +11,7 @@ nativeHeadlessModuleClasses
 		collect: [:m | m moduleClass]
 !
 nativeHeadlessModule
-	^self nativeModuleForModules: self nativeHeadlessModuleClasses
+	^(self nativeModuleForModules: self nativeHeadlessModuleClasses) forExecutable
 !
 nativeHeadlessAssembly
 	^self nativeHeadlessModule assemblyWithPrimitiveTable

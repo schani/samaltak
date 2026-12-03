@@ -390,8 +390,19 @@ withTemporaryBytes: count alignment: alignment do: aBlock
 
 !LTNativeFunction methodsFor: 'variables'!
 variableOperand: aCVarRef
-	aCVarRef isGlobalReference ifTrue: [^nil].
+	aCVarRef isGlobalReference ifTrue: [^self globalMemoryOperand: aCVarRef].
 	^locations at: aCVarRef name ifAbsent: [nil]
+!
+globalMemoryOperand: aCVarRef
+	| type symbol |
+	aCVarRef isLvalue ifFalse: [^nil].
+	symbol := module directGlobalSymbolFor: aCVarRef.
+	symbol isNil ifTrue: [^nil].
+	type := aCVarRef type.
+	(self isScalarType: type) ifFalse: [^nil].
+	((self valueType: type) name beginsWith: 'atomic_') ifTrue: [^nil].
+	(LTNativeLinuxABI sizeOf: type) = type size ifFalse: [^nil].
+	^symbol , '(%rip)'
 !
 registerOfVariable: aCVarRef
 	| loc |
@@ -416,11 +427,16 @@ readVariable: aCVarRef
 addressOfVariable: aCVarRef
 	| loc name |
 	name := aCVarRef name.
-	loc := self variableOperand: aCVarRef.
-	loc notNil ifTrue: [
-		(loc beginsWith: '%') ifTrue: [self error: 'register local is not addressable: ' , name].
-		^self emit: 'leaq ' , loc , ', %rax'].
-	(aCVarRef isGlobalReference not and: [types includesKey: name]) ifTrue: [self error: 'local has no storage: ' , name].
+	aCVarRef isGlobalReference
+		ifTrue: [
+			loc := module directGlobalSymbolFor: aCVarRef.
+			loc notNil ifTrue: [^self emit: 'leaq ' , loc , '(%rip), %rax']]
+		ifFalse: [
+			loc := self variableOperand: aCVarRef.
+			loc notNil ifTrue: [
+				(loc beginsWith: '%') ifTrue: [self error: 'register local is not addressable: ' , name].
+				^self emit: 'leaq ' , loc , ', %rax'].
+			(types includesKey: name) ifTrue: [self error: 'local has no storage: ' , name]].
 	self symbolAddress: (module symbolForVariable: aCVarRef) into: '%rax'
 !
 storeVariable: aCVarRef

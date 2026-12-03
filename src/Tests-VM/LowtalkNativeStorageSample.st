@@ -19,14 +19,15 @@ peerValue
 ! !
 
 VMModule subclass: #LowtalkNativeStorageSample
-	instanceVariableNames: 'counter peer bytes values labels'
+	instanceVariableNames: 'counter peer bytes values labels small libc'
 	classVariableNames: ''
 	package: 'Tests-VM'!
 
 !LowtalkNativeStorageSample class methodsFor: 'declaring'!
 declarations
 	^#((counter int64_t 2) (peer LowtalkNativeStoragePeer)
-		(bytes 'char[4]' 'é') (values 'int32_t[3]' #(47)) (labels 'const char *[2]' #('Z')))
+		(bytes 'char[8]' 'é') (values 'int32_t[3]' #(47)) (labels 'const char *[2]' #('Z'))
+		(small int8_t -7) (libc LibC))
 ! !
 
 !LowtalkNativeStorageSample methodsFor: 'testing'!
@@ -39,4 +40,36 @@ nativeStorageProbe
 	((values at: 0) = 47 and: [(values at: 2) = 0]) ifFalse: [^-2].
 	(((labels at: 0) at: 0) = 90 and: [(labels at: 1) isNull]) ifFalse: [^-3].
 	^result
+!
+nativeStorageAdd: n
+	<export>
+	<var: #n type: 'int64_t'>
+	^n + counter
+!
+nativeStorageIsNew
+	<export>
+	^counter = 2
+!
+nativeStorageBytes
+	<export>
+	<returns: 'char *'>
+	^bytes
+!
+nativeStorageIsBytes: p
+	<export>
+	<var: #p type: 'char *'>
+	^p = bytes
+!
+nativeStorageSmall: n
+	<export>
+	<var: #n type: 'int8_t'>
+	<returns: 'int8_t'>
+	| old |
+	old := small.
+	small := n.
+	^old
+!
+nativeStorageStderr
+	<export>
+	^libc stderr
 ! !
