@@ -18,6 +18,9 @@ HEADLESS = ROOT / "vm/tests/bench/native-headless.py"
 spec = importlib.util.spec_from_file_location("native_headless", HEADLESS)
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
+spec = importlib.util.spec_from_file_location("native_code_size", SIZER)
+sizer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sizer)
 
 
 class NativeCodeSizeTest(unittest.TestCase):
@@ -98,6 +101,23 @@ class NativeCodeSizeTest(unittest.TestCase):
         self.assertEqual(self.invoke("--object", reference, self.assemble("missing-binutils"),
                                      env={**os.environ, "PATH": ""}).returncode, 2)
 
+    def test_signalled_tool_fails_closed(self):
+        reference, candidate = self.assemble("C"), self.assemble("native")
+        actual_run = subprocess.run
+        argv = [str(SIZER), "--object", str(reference), str(candidate)]
+        for tool in ("readelf", "strip"):
+            with self.subTest(tool):
+                def killed(command, **kwargs):
+                    if command[0] == tool:
+                        return subprocess.CompletedProcess(command, -9, "", "")
+                    return actual_run(command, **kwargs)
+
+                with (patch.object(sys, "argv", argv), patch.object(subprocess, "run", side_effect=killed),
+                      redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as error):
+                    sizer.main()
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn(f"{tool} failed (-9)", err.getvalue())
+
     def test_executable_types_and_standalone_mode(self):
         obj = self.assemble("obj")
         executable = self.link(obj)
@@ -107,7 +127,14 @@ class NativeCodeSizeTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("# executable code size:", result.stdout)
         self.assertTrue(all(line.startswith("# ") for line in result.stdout.splitlines()))
-        for bad in (obj, shared):
+        oversized = self.link(self.assemble("oversized", extra=6))
+        self.assertEqual(self.invoke("--size-only", executable, oversized, script=HEADLESS).returncode, 1)
+        bad_entry = self.work / "bad-entry"
+        contents = bytearray(pie.read_bytes())
+        struct.pack_into("<Q", contents, 24, 1)
+        bad_entry.write_bytes(contents)
+        bad_entry.chmod(0o755)
+        for bad in (obj, shared, bad_entry):
             self.assertEqual(self.invoke("--size-only", executable, bad, script=HEADLESS).returncode, 2)
         self.assertEqual(self.invoke("--object", obj, executable).returncode, 2)
         pie.chmod(0o644)

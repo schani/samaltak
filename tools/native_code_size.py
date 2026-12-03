@@ -20,6 +20,7 @@ def code_sections(path, relocatable):
             raise ValueError(f"{path}: {message}")
 
     require(path.is_file(), "not a regular file")
+    file_size = path.stat().st_size
     result = subprocess.run(["readelf", "-WhlS", "--", path.resolve()], capture_output=True,
                             encoding="ascii", errors="replace", env={**os.environ, "LC_ALL": "C"})
     # readelf can diagnose malformed input but still exit zero.
@@ -40,9 +41,19 @@ def code_sections(path, relocatable):
                 "expected a relocatable object")
     else:
         require((kind.startswith("EXEC ") or kind == "DYN (Position-Independent Executable file)")
-                and header.get("Number of program headers", "0") != "0"
-                and header.get("Entry point address", "0x0") != "0x0" and os.access(path, os.X_OK),
+                and header.get("Size of program headers") == "56 (bytes)" and os.access(path, os.X_OK),
                 "expected an executable")
+        entry = int(header.get("Entry point address", "0"), 16)
+        program = result.stdout.partition("\nProgram Headers:\n")[2].partition("\n\n")[0]
+        mapped_entry = False
+        for line in program.splitlines():
+            fields = line.split()
+            if not fields or fields[0] != "LOAD":
+                continue
+            offset, address, _, size, memsize = (int(value, 16) for value in fields[1:6])
+            require(offset + size <= file_size and size <= memsize, "invalid load segment")
+            mapped_entry |= "E" in "".join(fields[6:-1]) and address <= entry < address + size
+        require(entry and mapped_entry, "expected a file-backed executable entry point")
 
     count = re.fullmatch(r"(\d+)(?: \((\d+)\))?", header.get("Number of section headers", ""))
     rows, separator, _ = sections.partition("\nKey to Flags:")
@@ -50,7 +61,6 @@ def code_sections(path, relocatable):
     require(separator and count and len(rows) - 1 == int(count[2] or count[1]),
             "invalid section table")
     executable = text = 0
-    file_size = path.stat().st_size
     spans = []
     for i, line in enumerate(rows[1:]):
         row = SECTION.fullmatch(line)
@@ -77,8 +87,8 @@ def stripped_bytes(path, output):
     # -o leaves the input untouched, even if it is already stripped.
     result = subprocess.run(["strip", "--strip-all", "-o", output, "--", path.resolve()],
                             capture_output=True, text=True)
-    if result.returncode:
-        raise ValueError(f"{path}: strip failed: {result.stderr.strip()}")
+    if result.returncode or result.stderr:
+        raise ValueError(f"{path}: strip failed ({result.returncode}): {result.stderr.strip()}")
     return output.stat().st_size
 
 
