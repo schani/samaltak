@@ -39,7 +39,8 @@ ifeq ($(UNAME_S),Linux)
   LDLIBS += -ldl
 endif
 
-BUILD := build
+MIXED_GOALS := $(filter mixed-vm mixed-smoke mixed-exports,$(MAKECMDGOALS))
+BUILD := $(if $(MIXED_GOALS),build/mixed,build)
 PGO_PROFILE := pgo.profdata
 LLVM_PROFDATA := $(shell xcrun -f llvm-profdata 2>/dev/null || command -v llvm-profdata)
 ifneq ($(IS_CLANG),yes)
@@ -94,6 +95,10 @@ STAMP := $(BUILD)/.variant-$(VARIANT)
 $(BUILD)/samaltak: $(OBJS) $(STAMP)
 	$(if $(BRIEF),@echo "link $@";) $(CC) $(CFLAGS) -o $@ $(OBJS) $(LDFLAGS) $(LDLIBS)
 
+ifneq ($(MIXED_GOALS),)
+include native-mixed.mk
+endif
+
 $(STAMP):
 	@mkdir -p $(BUILD)
 	@rm -f $(BUILD)/.variant-* $(BUILD)/samaltak
@@ -115,7 +120,7 @@ pgo:
 	$(LLVM_PROFDATA) merge -o $(PGO_PROFILE) build/pgo-gen/prof/*.profraw
 
 clean:
-	rm -rf $(BUILD)/samaltak $(BUILD)/obj-* $(BUILD)/.variant-*
+	rm -rf $(BUILD)/samaltak $(BUILD)/samaltak-mixed $(BUILD)/obj-* $(BUILD)/.variant-* $(BUILD)/mixed
 
 .PHONY: clean pgo
 -include $(OBJS:.o=.d)
