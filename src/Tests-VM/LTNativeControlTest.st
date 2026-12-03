@@ -98,7 +98,7 @@ testVolatileRejectedOnlyInNative
 testVolatileInDeclarators
 	| registry |
 	registry := LTNativeTypeRegistry new initializeFromImage.
-	#('int * volatile' 'void (*)(const int volatile *)' 'void (* volatile)(void)') do: [:type |
+	#('int * volatile' 'int * __volatile' 'int * __volatile__' 'void (*)(const int volatile *)' 'void (* volatile)(void)') do: [:type |
 		self should: [registry parse: type] raise: TranslationError].
 	self should: [registry parsePrototype: 'void consume(volatile int *p)'] raise: TranslationError.
 	self assert: (registry parse: 'void (*)(const int *)') name
