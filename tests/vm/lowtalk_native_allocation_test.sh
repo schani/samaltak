@@ -23,6 +23,7 @@ cat > "$tmp/probe.c" <<'C'
 int64_t lt_reuse_scalar(int64_t);
 double lt_reuse_float(double);
 int lt_reuse_sse(int64_t);
+int64_t lt_reuse_masks(uint8_t *, int64_t);
 void lt_reuse_store(int64_t, int64_t *);
 
 int main(void) {
@@ -30,6 +31,13 @@ int main(void) {
         assert(lt_reuse_scalar(n) == 2 * n - 14);
         assert(lt_reuse_float(n + 0.25) == 14);
         assert(lt_reuse_sse(n) == n + ((n & 255) == 4 ? 65535 : 0));
+        unsigned mask = ((uint32_t)n * 31337) & 65535;
+        uint8_t v[16];
+        for (unsigned i = 0; i < 16; ++i)
+            v[i] = (mask & (1u << i)) ? (uint8_t)n : (uint8_t)(n + 1);
+        int low = mask & 255;
+        if (low >= 128) low -= 256;
+        assert(lt_reuse_masks(v, n) == (int64_t)mask * 256 + low);
         int64_t a[5] = {0};
         lt_reuse_store(n, a);
         for (int i = 0; i < 4; ++i)
