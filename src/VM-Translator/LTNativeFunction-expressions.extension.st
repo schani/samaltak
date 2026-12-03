@@ -720,6 +720,8 @@ branchOn: aNode ifTrue: polarity to: destination
 			self branchOn: aNode left ifTrue: polarity not to: around.
 			self branchOn: aNode right ifTrue: polarity to: destination.
 			^self label: around].
+		(op = '&' and: [self emitImmediateMaskTest: aNode]) ifTrue: [
+			^self jumpExpressionCondition: 'ne' ifTrue: polarity to: destination].
 		(self isExpressionComparison: op) ifTrue: [
 			(aNode left type isFloat or: [aNode right type isFloat]) ifTrue: [
 				^self floatBranchOn: aNode ifTrue: polarity to: destination].
@@ -754,10 +756,15 @@ expressionBoolean: aNode
 compareExpression: aNode
 	"Set flags for the comparison and answer the x86 condition code."
 	| type operand op left leftReg value destination narrow memory |
+	op := aNode operator.
+	(#('==' '!!=') includes: op) ifTrue: [
+		((self isIntegerZero: aNode right) and: [self emitImmediateMaskTest: aNode left]) ifTrue: [
+			^self expressionConditionFor: op signed: false reversed: false].
+		((self isIntegerZero: aNode left) and: [self emitImmediateMaskTest: aNode right]) ifTrue: [
+			^self expressionConditionFor: op signed: false reversed: false]].
 	narrow := self narrowMemoryComparison: aNode.
 	narrow notNil ifTrue: [^narrow].
 	left := aNode left.
-	op := aNode operator.
 	type := (left type isPointerLike or: [aNode right type isPointerLike])
 		ifTrue: [CIntegerType named: 'uintptr_t' size: 8 signed: false]
 		ifFalse: [self commonInteger: left type with: aNode right type].
@@ -843,4 +850,45 @@ jumpExpressionCondition: condition ifTrue: polarity to: destination
 		ifFalse: [(#(('e' 'ne') ('ne' 'e') ('l' 'ge') ('le' 'g') ('g' 'le') ('ge' 'l')
 					('b' 'ae') ('be' 'a') ('a' 'be') ('ae' 'b') ('s' 'ns') ('ns' 's')) detect: [:pair | pair first = condition]) last].
 	^self emit: 'j' , code , ' ' , destination
+! !
+
+!LTNativeFunction methodsFor: 'mask tests'!
+isIntegerZero: aNode
+	^aNode class == CConst and: [(aNode type isInteger or: [aNode type isBool]) and: [
+		(self scalarConstant: aNode) = 0]]
+!
+emitImmediateMaskTest: aNode
+	| value constant swap type result bits mask width destination |
+	(aNode class == CBinary and: [aNode operator = '&']) ifFalse: [^false].
+	value := aNode left.
+	constant := aNode right.
+	constant class == CConst ifFalse: [swap := value. value := constant. constant := swap].
+	(constant class == CConst and: [constant type isInteger or: [constant type isBool]]) ifFalse: [^false].
+	(value type isInteger or: [value type isBool]) ifFalse: [^false].
+	result := aNode type.
+	(result isInteger or: [result isBool]) ifFalse: [^false].
+	type := self commonInteger: value type with: constant type.
+	bits := (result isBool ifTrue: [type size] ifFalse: [type size min: result size]) * 8.
+	mask := (self scalarConstant: constant) ifNil: [^false].
+	mask := mask bitAnd: (1 bitShift: bits) - 1.
+	width := #(1 2 4 8) detect: [:bytes | mask < (1 bitShift: bytes * 8)] ifNone: [^false].
+	width = 8 ifTrue: [
+		mask := self signedBits: mask width: 64.
+		(mask between: -16r80000000 and: 16r7FFFFFFF) ifFalse: [^false]].
+	destination := self expressionRegister: value width: width.
+	destination ifNil: [destination := self maskMemoryOperand: value width: width].
+	destination ifNil: [self expression: value. destination := '%rax'].
+	self emit: 'test' , (self suffixForBytes: width) , ' $' , mask printString , ', ' ,
+		(self register: destination bytes: width).
+	^true
+!
+maskMemoryOperand: value width: width
+	| storage |
+	storage := value class == CVarRef
+		ifTrue: [self variableType: value]
+		ifFalse: [self storageTypeOfExpression: value].
+	(width <= storage size and: [(self canAllocateRegisterFor: storage) and: [
+		storage sameAs: value type]]) ifFalse: [^nil].
+	value class == CVarRef ifTrue: [^self variableOperand: value].
+	^self registerMemoryOperandOf: value
 ! !

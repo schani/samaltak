@@ -152,3 +152,86 @@ testVolatileTypedefRejectedDuringRegistryInitialization
 	self should: [translator nativeAssembly] raise: TranslationError]
 		ensure: [LTNativeVolatileFixture class removeSelector: #typedefs. CTypeRegistry reset]
 ! !
+
+VMModule subclass: #LTNativeMaskFixture
+	instanceVariableNames: ''
+	classVariableNames: ''
+	package: 'Tests-VM'!
+
+!LTNativeMaskFixture methodsFor: 'probes'!
+maskRegister: word
+	<export>
+	<var: #word type: 'uint64_t'>
+	<returns: 'int32_t'>
+	(word bitAnd: 7) = 0 ifTrue: [^11].
+	^19
+!
+maskMemory: words
+	<export>
+	<var: #words type: 'uint64_t *'>
+	<returns: 'bool'>
+	^((words at: 0) bitAnd: 16r8000) ~= 0
+!
+maskSigned: byte
+	<export>
+	<var: #byte type: 'int8_t'>
+	<returns: 'bool'>
+	^(0 = (byte bitAnd: 16r8000))
+!
+maskNegative: word
+	<export>
+	<var: #word type: 'uint64_t'>
+	<returns: 'bool'>
+	^(word bitAnd: -2) ~= 0
+!
+maskLarge: word
+	<export>
+	<var: #word type: 'uint64_t'>
+	<returns: 'bool'>
+	^(word bitAnd: 16r8000000000000000) ~= 0
+!
+maskEffect: words
+	<export>
+	<var: #words type: 'uint64_t *'>
+	<returns: 'bool'>
+	^((self maskBump: words) bitAnd: 7) ~= 0
+!
+maskBump: words
+	<function>
+	<var: #words type: 'uint64_t *'>
+	<returns: 'uint64_t'>
+	| old |
+	old := words at: 0.
+	words at: 0 put: old + 1.
+	^old
+! !
+
+!LTNativeControlTest methodsFor: 'tests'!
+testImmediateMaskTests
+	| translator assembly |
+	translator := VMTranslator modules: {LTNativeMaskFixture} header: 'mask'.
+	translator setArch: #x86_64; setOS: #linux.
+	assembly := translator nativeAssembly.
+	self assert: (assembly includesSubstring: 'testb $7, %dil').
+	self assert: (assembly includesSubstring: 'testw $32768, 0(%rdi)').
+	self assert: (assembly includesSubstring: 'testw $32768, %di').
+	self assert: (assembly includesSubstring: 'testq $-2, %rdi').
+	self assert: (assembly includesSubstring: 'movabsq $-9223372036854775808, %rax').
+	self assert: (assembly includesSubstring: 'call mask_bump').
+	self assert: (assembly includesSubstring: 'testb $7, %al')
+! !
+
+!LTNativeControlTest methodsFor: 'tests'!
+testImmediateMaskTruthBranch
+	| translator original word condition branch assembly |
+	translator := VMTranslator modules: {LTNativeDispatchFixture} header: 'mask'.
+	translator setArch: #x86_64.
+	original := translator prepareTypedFunctions first.
+	word := original function returnType.
+	condition := CBinary operator: '&' left: (CVarRef name: 'key' type: word)
+		right: (CConst value: 7 type: word) type: word.
+	branch := CIf condition: condition
+		then: (CBlock with: (CReturn expression: (CConst value: 3 type: word))) else: nil.
+	assembly := self emit: branch locals: #() function: original function translator: translator.
+	self assert: (assembly includesSubstring: 'testb $7, %dil')
+! !
