@@ -193,6 +193,8 @@ memoryOperandOf: aNode
 			self expression: base.
 			^self displacedMemoryOperand: (self signedBits: offset * scale width: 64)].
 		(#(1 2 4 8) includes: scale) ifTrue: [
+			direct := self indexedAddress: base index: index scale: scale materialize: true.
+			direct notNil ifTrue: [^direct].
 			direct := self scaledVariableAddress: base index: index scale: scale.
 			direct notNil ifTrue: [^direct].
 			self operandsLeft: base right: index.
@@ -211,22 +213,48 @@ scaledVariableAddress: base index: index scale: scale
 	indexRegister ifNil: [self readVariable: index. indexRegister := '%rax'].
 	^'(' , baseRegister , ',' , indexRegister , ',' , scale printString , ')'
 !
-registerMemoryOperandOf: aNode
-	"Select an address that needs no instructions and uses only allocated registers."
-	| base index scale offset |
-	(aNode isKindOf: CIndex) ifTrue: [
-		base := self expressionRegister: aNode base width: 8.
-		base isNil ifTrue: [^nil].
-		scale := self pointerScale: aNode base type.
-		index := self expressionRegister: aNode index width: 8.
-		(index notNil and: [#(1 2 4 8) includes: scale]) ifTrue: [
-			^'(' , base , ',' , index , ',' , scale printString , ')'].
-		offset := self scalarConstant: aNode index.
-		offset isNil ifTrue: [^nil].
-		offset := self signedBits: offset * scale width: 64.
+indexedAddress: baseNode index: indexNode scale: scale materialize: allowCode
+	"Fold word-sized constant offsets into the address. A narrower integer
+	 addition wraps before extension, so it cannot become a displacement."
+	| base index offset constant |
+	base := self expressionRegister: baseNode width: 8.
+	base isNil ifTrue: [^nil].
+	index := indexNode.
+	offset := 0.
+	[(index isKindOf: CBinary) and: [
+		(#('+' '-') includes: index operator) and: [
+		index type isInteger and: [index type size = 8 and: [
+		index left type isInteger and: [index right type isInteger and: [
+		index left type size = 8 or: [index right type size = 8]]]]]]]] whileTrue: [
+		constant := self scalarConstant: index right.
+		constant isNil ifTrue: [^self indexedAddressIn: base index: index scale: scale offset: offset materialize: allowCode].
+		offset := index operator = '+' ifTrue: [offset + constant] ifFalse: [offset - constant].
+		index := index left].
+	constant := self scalarConstant: index.
+	constant ifNotNil: [
+		offset := self signedBits: (offset + constant) * scale width: 64.
 		^(offset between: -16r80000000 and: 16r7FFFFFFF)
 			ifTrue: [offset printString , '(' , base , ')']
 			ifFalse: [nil]].
+	^self indexedAddressIn: base index: index scale: scale offset: offset materialize: allowCode
+!
+indexedAddressIn: base index: index scale: scale offset: elements materialize: allowCode
+	| offset register |
+	(#(1 2 4 8) includes: scale) ifFalse: [^nil].
+	offset := self signedBits: elements * scale width: 64.
+	(offset between: -16r80000000 and: 16r7FFFFFFF) ifFalse: [^nil].
+	register := self expressionRegister: index width: 8.
+	register ifNil: [
+		(allowCode and: [elements ~= 0 and: [index isPure]]) ifFalse: [^nil].
+		self expression: index.
+		register := '%rax'].
+	^(offset = 0 ifTrue: [''] ifFalse: [offset printString]) , '(' , base , ',' , register , ',' , scale printString , ')'
+!
+registerMemoryOperandOf: aNode
+	"Select an address that needs no instructions and uses only allocated registers."
+	| base offset |
+	(aNode isKindOf: CIndex) ifTrue: [
+		^self indexedAddress: aNode base index: aNode index scale: (self pointerScale: aNode base type) materialize: false].
 	((aNode isKindOf: CUnary) and: [aNode operator = '*']) ifTrue: [
 		^self registerDereferenceOperand: aNode operand].
 	((aNode isKindOf: CMember) and: [aNode isArrow]) ifTrue: [
@@ -410,7 +438,7 @@ integerOperandLeft: left right: right type: type shift: shift
 		ifFalse: [type size = 8 ifTrue: ['%rcx'] ifFalse: ['%ecx']]
 !
 expressionBinary: aNode
-	| left right op type operand shift swap leftReg rightReg |
+	| left right op type operand shift swap leftReg rightReg offset |
 	left := aNode left.
 	right := aNode right.
 	op := aNode operator.
@@ -435,12 +463,22 @@ expressionBinary: aNode
 	(op = '/' or: [op = '%']) ifTrue: [
 		self divideExpression: aNode type: type.
 		^self finishInteger: type result: aNode type].
-	(op = '+' and: [type size = 8]) ifTrue: [
-		leftReg := self expressionRegister: left width: 8.
-		rightReg := self expressionRegister: right width: 8.
-		(leftReg notNil and: [rightReg notNil]) ifTrue: [
-			self emit: 'leaq (' , leftReg , ',' , rightReg , '), %rax'.
-			^self convertExpressionFrom: type to: aNode type]].
+	(#('+' '-') includes: op) ifTrue: [
+		leftReg := self expressionRegister: left width: type size.
+		leftReg notNil ifTrue: [
+			offset := self scalarConstant: right.
+			offset notNil ifTrue: [
+				op = '-' ifTrue: [offset := offset negated].
+				offset := self signedBits: offset width: type size * 8.
+				(offset between: -16r80000000 and: 16r7FFFFFFF) ifTrue: [
+					self emit: 'lea' , (self integerSuffix: type) , ' ' ,
+						offset printString , '(' , leftReg , '),' , (self accumulator: type).
+					^self finishInteger: type result: aNode type]].
+			rightReg := self expressionRegister: right width: type size.
+			(op = '+' and: [rightReg notNil]) ifTrue: [
+				self emit: 'lea' , (self integerSuffix: type) , ' (' , leftReg , ',' , rightReg , '),' ,
+					(self accumulator: type).
+				^self finishInteger: type result: aNode type]]].
 	((#('+' '*' '&' '|' '^') includes: op) and: [
 		(self directIntegerOperand: right type: type shift: false) isNil and: [
 			(self directIntegerOperand: left type: type shift: false) notNil]]) ifTrue: [
@@ -739,8 +777,12 @@ compareExpression: aNode
 		memory notNil ifTrue: [
 			self emit: 'cmp' , (self integerSuffix: type) , ' ' , operand , ', ' , memory.
 			^self expressionConditionFor: op signed: type isSigned reversed: false]].
-	(leftReg notNil and: [operand notNil])
-		ifTrue: [destination := self register: leftReg bytes: type size]
+	(leftReg notNil and: [operand notNil or: [aNode right isPure]])
+		ifTrue: [
+			destination := self register: leftReg bytes: type size.
+			operand ifNil: [
+				self expression: aNode right.
+				operand := (self accumulator: type) allButFirst]]
 		ifFalse: [
 			operand := self integerOperandLeft: left right: aNode right type: type shift: false.
 			destination := (self accumulator: type) allButFirst].

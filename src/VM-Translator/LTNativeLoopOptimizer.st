@@ -7,8 +7,9 @@ LTNativeLoopOptimizer comment: 'I cache selected nontrapping integer and address
 
 !LTNativeLoopOptimizer methodsFor: 'optimizing'!
 optimize: aTCFunction parameters: parameterNames
-	| body |
-	locals := aTCFunction locals asOrderedCollection copy.
+	| body translated |
+	translated := LTNativeInlineExits new optimize: aTCFunction.
+	locals := translated locals asOrderedCollection copy.
 	names := (locals collect: [:d | d name]) asSet.
 	names addAll: parameterNames.
 	parameters := parameterNames asSet.
@@ -21,10 +22,10 @@ optimize: aTCFunction parameters: parameterNames
 	reads := Dictionary new.
 	serial := 0.
 	captureNames := OrderedCollection new.
-	LTNativeTreeTransform visit: aTCFunction body do: [:node | self record: node].
-	hasLoop ifFalse: [^aTCFunction].
-	body := self optimizeNode: aTCFunction body.
-	body == aTCFunction body ifTrue: [^aTCFunction].
+	LTNativeTreeTransform visit: translated body do: [:node | self record: node].
+	hasLoop ifFalse: [^translated].
+	body := self optimizeNode: translated body.
+	body == translated body ifTrue: [^translated].
 	^TCFunction new setFunction: aTCFunction function locals: locals body: body; yourself
 !
 captureNames

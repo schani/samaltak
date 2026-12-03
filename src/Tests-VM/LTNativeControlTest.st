@@ -30,7 +30,7 @@ testComputedGoto
 	table := CArrayType of: pointer count: 2.
 	update := self assignmentTo: key value: (CBinary operator: '-' left: key right: (CConst value: 37 type: word) type: word).
 	#('int8_t' 'uint8_t') with: #('movsbq' 'movzbq') do: [:typeName :extend |
-		| index transfer |
+		| index transfer change |
 		index := CCast to: (translator registry at: typeName) operand: key.
 		index := CStatementExpr block: (CBlock with: update) result: index type: index type.
 		transfer := CGoto computed: (CIndex base: (CVarRef name: 'ops' type: table) index: index type: pointer).
@@ -41,8 +41,10 @@ testComputedGoto
 		self assert: (assembly includesSubstring: 'jmp *(%rcx,%rax,8)').
 		self assert: (assembly includesSubstring: '.quad .Llt.fn.lt_dispatch_probe.label.first').
 		self assert: (assembly includesSubstring: '.quad .Llt.fn.lt_dispatch_probe.label.second').
-		self assert: (assembly includesSubstring: '$37').
-		self assert: (assembly indexOfSubCollection: '$37') < (assembly indexOfSubCollection: extend)].
+		change := assembly indexOfSubCollection: 'subq $37,'.
+		change = 0 ifTrue: [change := assembly indexOfSubCollection: 'leaq -37('].
+		self assert: change > 0.
+		self assert: change < (assembly indexOfSubCollection: extend)].
 	update := self assignmentTo: targets value: (CBinary operator: '+' left: targets
 		right: (CConst value: 37 type: word) type: targets type).
 	targets := CStatementExpr block: (CBlock with: update) result: targets type: targets type.
