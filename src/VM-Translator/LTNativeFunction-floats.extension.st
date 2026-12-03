@@ -131,7 +131,7 @@ integerToFloatFrom: source to: target
 		nonnegative := self freshLabel.
 		done := self freshLabel.
 		self emit: 'testq %rax, %rax'.
-		self emit: 'jns ' , nonnegative.
+		self emitBranch: 'jns' to: nonnegative fallsThrough: true.
 		"Shift into the signed range, keeping a sticky bit for correct rounding."
 		self emit: 'movl %eax, %ecx'.
 		self emit: 'andl $1, %ecx'.
@@ -139,7 +139,7 @@ integerToFloatFrom: source to: target
 		self emit: 'orq %rcx, %rax'.
 		self emit: 'cvtsi2' , suffix , 'q %rax, %xmm0'.
 		self emit: 'add' , suffix , ' %xmm0, %xmm0'.
-		self emit: 'jmp ' , done.
+		self jump: done.
 		self label: nonnegative].
 	self emit: 'cvtsi2' , suffix , 'q %rax, %xmm0'.
 	done ifNotNil: [self label: done].
@@ -156,11 +156,11 @@ floatToIntegerFrom: source to: target
 		self moveExpressionConstant: (source size = 4 ifTrue: [16r5F000000] ifFalse: [16r43E0000000000000]).
 		self moveFloat: source from: '%rax' to: '%xmm1'.
 		self emit: 'ucomi' , suffix , ' %xmm1, %xmm0'.
-		self emit: 'jb ' , ordinary.
+		self emitBranch: 'jb' to: ordinary fallsThrough: true.
 		self emit: 'sub' , suffix , ' %xmm1, %xmm0'.
 		self emit: 'cvtt' , suffix , '2siq %xmm0, %rax'.
 		self emit: 'btsq $63, %rax'.
-		self emit: 'jmp ' , done.
+		self jump: done.
 		self label: ordinary].
 	self emit: 'cvtt' , suffix , '2siq %xmm0, %rax'.
 	done ifNotNil: [self label: done].

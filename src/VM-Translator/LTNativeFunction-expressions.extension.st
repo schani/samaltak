@@ -15,7 +15,10 @@ expression: aNode
 		aNode result notNil ifTrue: [self expression: aNode result].
 		^self].
 	(aNode isKindOf: CLabelAddress) ifTrue: [
-		^self emit: 'leaq ' , (self namedLabel: aNode targetLabel) , '(%rip), %rax'].
+		| name |
+		name := self namedLabel: aNode targetLabel.
+		reachability ifNotNil: [reachability addressTaken: name].
+		^self emit: 'leaq ' , name , '(%rip), %rax'].
 	(aNode isKindOf: CSymbolAddress) ifTrue: [^self symbolAddress: aNode name into: '%rax'].
 	type := aNode type.
 	(aNode isKindOf: CVarRef) ifTrue: [
@@ -27,7 +30,7 @@ expression: aNode
 	((aNode isKindOf: CIndex) or: [aNode isKindOf: CMember]) ifTrue: [
 		^self expressionAtAddress: aNode].
 	(aNode isKindOf: CRaw) ifTrue: [
-		aNode text = '__builtin_unreachable()' ifTrue: [^self emit: 'ud2'].
+		aNode text = '__builtin_unreachable()' ifTrue: [^self emitTerminal: 'ud2'].
 		^self moveExpressionConstant: (self nativeMacroValue: aNode ifAbsent: [^self unsupportedExpression: aNode])].
 	^self unsupportedExpression: aNode
 !
@@ -138,7 +141,7 @@ expressionConditional: aNode
 	self branchOn: aNode condition ifTrue: false to: other.
 	self expression: aNode trueExpression.
 	self convertExpressionFrom: aNode trueExpression type to: aNode type.
-	self emit: 'jmp ' , done.
+	self jump: done.
 	self label: other.
 	self expression: aNode falseExpression.
 	self convertExpressionFrom: aNode falseExpression type to: aNode type.
@@ -732,7 +735,7 @@ branchOn: aNode ifTrue: polarity to: destination
 		^self floatBranchOn: aNode ifTrue: polarity to: destination].
 	value := self scalarConstant: aNode.
 	value notNil ifTrue: [
-		(value ~= 0) = polarity ifTrue: [self emit: 'jmp ' , destination].
+		(value ~= 0) = polarity ifTrue: [self jump: destination].
 		^self].
 	self expression: aNode.
 	self emit: 'testq %rax, %rax'.
@@ -748,7 +751,7 @@ expressionBoolean: aNode
 	done := self freshLabel.
 	self branchOn: aNode ifTrue: false to: otherwise.
 	self emit: 'movl $1, %eax'.
-	self emit: 'jmp ' , done.
+	self jump: done.
 	self label: otherwise.
 	self emit: 'xorl %eax, %eax'.
 	^self label: done
@@ -849,7 +852,7 @@ jumpExpressionCondition: condition ifTrue: polarity to: destination
 		ifTrue: [condition]
 		ifFalse: [(#(('e' 'ne') ('ne' 'e') ('l' 'ge') ('le' 'g') ('g' 'le') ('ge' 'l')
 					('b' 'ae') ('be' 'a') ('a' 'be') ('ae' 'b') ('s' 'ns') ('ns' 's')) detect: [:pair | pair first = condition]) last].
-	^self emit: 'j' , code , ' ' , destination
+	^self emitBranch: 'j' , code to: destination fallsThrough: true
 ! !
 
 !LTNativeFunction methodsFor: 'mask tests'!

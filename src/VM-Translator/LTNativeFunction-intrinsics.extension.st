@@ -15,7 +15,7 @@ emitIntrinsic: aCCall
 		self expression: args first.
 		self emit: (name = '__builtin_ctz' ifTrue: ['bsfl %eax, %eax'] ifFalse: ['bsfq %rax, %rax']).
 		^true].
-	name = '__builtin_unreachable' ifTrue: [self emit: 'ud2'. ^true].
+	name = '__builtin_unreachable' ifTrue: [self emitTerminal: 'ud2'. ^true].
 	name = '__sync_synchronize' ifTrue: [self emit: 'mfence'. ^true].
 	name = '__builtin___clear_cache' ifTrue: [
 		args do: [:arg | self expression: arg].

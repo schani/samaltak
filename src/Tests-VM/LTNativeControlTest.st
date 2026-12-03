@@ -41,6 +41,8 @@ testComputedGoto
 		self assert: (assembly includesSubstring: 'jmp *(%rcx,%rax,8)').
 		self assert: (assembly includesSubstring: '.quad .Llt.fn.lt_dispatch_probe.label.first').
 		self assert: (assembly includesSubstring: '.quad .Llt.fn.lt_dispatch_probe.label.second').
+		self assert: (assembly includesSubstring: '.Llt.fn.lt_dispatch_probe.label.first:').
+		self assert: (assembly includesSubstring: '.Llt.fn.lt_dispatch_probe.label.second:').
 		change := assembly indexOfSubCollection: 'subl $37,'.
 		change = 0 ifTrue: [change := assembly indexOfSubCollection: 'leal -37('].
 		self assert: change > 0.
@@ -52,7 +54,9 @@ testComputedGoto
 		locals: #() function: original function translator: translator.
 	self assert: (assembly includesSubstring: '296').
 	self assert: (assembly includesSubstring: 'jmp *%rax').
-	self deny: (assembly includesSubstring: 'jmp *(%rcx,%rax,8)')
+	self deny: (assembly includesSubstring: 'jmp *(%rcx,%rax,8)').
+	self assert: (assembly includesSubstring: '.Llt.fn.lt_dispatch_probe.label.first:').
+	self assert: (assembly includesSubstring: '.Llt.fn.lt_dispatch_probe.label.second:')
 ! !
 
 !LTNativeControlTest methodsFor: 'building'!
@@ -60,10 +64,14 @@ assignmentTo: variable value: expression
 	^CExprStatement expression: (CBinary operator: '=' left: variable right: expression type: variable type)
 !
 emit: transfer locals: locals function: function translator: translator
-	| body typed |
+	| body |
 	body := CBlock new add: transfer; yourself.
 	#('first' 'second') doWithIndex: [:name :i |
 		body add: (CLabel name: name); add: (CReturn expression: (CConst value: i type: function returnType))].
+	^self emitBody: body locals: locals function: function translator: translator
+!
+emitBody: body locals: locals function: function translator: translator
+	| typed |
 	typed := TCFunction new setFunction: function locals: locals body: body; yourself.
 	^(LTNativeModule new
 		setFunctions: {typed} modules: translator translatedModules
@@ -234,4 +242,101 @@ testImmediateMaskTruthBranch
 		then: (CBlock with: (CReturn expression: (CConst value: 3 type: word))) else: nil.
 	assembly := self emit: branch locals: #() function: original function translator: translator.
 	self assert: (assembly includesSubstring: 'testb $7, %dil')
+! !
+
+!LTNativeControlTest methodsFor: 'reachability'!
+reachabilityAssembly: build
+	| translator function parts |
+	translator := VMTranslator modules: {LTNativeDispatchFixture} header: 'reachability'.
+	translator setArch: #x86_64.
+	function := translator prepareTypedFunctions first function.
+	parts := build value: function.
+	^self emitBody: (CBlock new addAll: parts first; yourself) locals: parts second
+		function: function translator: translator
+!
+testUnreachableCycle
+	| assembly |
+	assembly := self reachabilityAssembly: [:function |
+		| word |
+		word := function returnType.
+		{{CReturn expression: (CConst value: 31 type: word).
+			CLabel name: 'dead_first'.
+			CGoto label: 'dead_second'.
+			CLabel name: 'dead_second'.
+			CGoto label: 'dead_first'}.
+		#()}].
+	self assert: (assembly includesSubstring: 'movl $31, %eax').
+	self deny: (assembly includesSubstring: '.label.dead_')
+!
+testBackwardGotoAndLabelFallthrough
+	| assembly |
+	assembly := self reachabilityAssembly: [:function |
+		| key word branch |
+		word := function returnType.
+		key := CVarRef name: 'key' type: word.
+		branch := CIf condition: key then: (CBlock with: (CGoto label: 'back')) else: nil.
+		{{CGoto label: 'check'.
+			CReturn expression: (CConst value: 61 type: word).
+			CLabel name: 'back'.
+			CLabel name: 'through'.
+			CReturn expression: (CConst value: 62 type: word).
+			CLabel name: 'check'.
+			branch.
+			CReturn expression: (CConst value: 63 type: word)}.
+		#()}].
+	self deny: (assembly includesSubstring: 'movl $61, %eax').
+	self assert: (assembly includesSubstring: '.label.back:').
+	self assert: (assembly includesSubstring: '.label.through:').
+	self assert: (assembly includesSubstring: 'movl $62, %eax').
+	self assert: (assembly includesSubstring: 'movl $63, %eax')
+!
+testAddressTakenWithoutComputedGoto
+	| assembly |
+	assembly := self reachabilityAssembly: [:function |
+		| word pointer targets slot address |
+		word := function returnType.
+		targets := CVarRef name: 'targets' type: (function parameterTypeAt: 2).
+		pointer := targets type target.
+		slot := CIndex base: targets index: (CConst value: 0 type: word) type: pointer.
+		address := (CLabelAddress label: 'address_taken') type: pointer.
+		{{self assignmentTo: slot value: address.
+			CReturn expression: (CConst value: 71 type: word).
+			CLabel name: 'address_taken'.
+			CReturn expression: (CConst value: 72 type: word)}.
+		#()}].
+	self assert: (assembly includesSubstring: 'leaq .Llt.fn.lt_dispatch_probe.label.address_taken(%rip),').
+	self assert: (assembly includesSubstring: '.label.address_taken:').
+	self assert: (assembly includesSubstring: 'movl $72, %eax')
+!
+testUnusedDispatchTableKeepsTargets
+	| assembly |
+	assembly := self reachabilityAssembly: [:function |
+		| word table |
+		word := function returnType.
+		table := CArrayType of: (function parameterTypeAt: 2) target count: 1.
+		{{CReturn expression: (CConst value: 81 type: word).
+			CReturn expression: (CConst value: 82 type: word).
+			CLabel name: 'table_target'.
+			CReturn expression: (CConst value: 83 type: word)}.
+		{(CDeclaration name: 'ops' type: table initializer: (CDispatchTable labels: #('table_target'))) beStatic; yourself}}].
+	self deny: (assembly includesSubstring: 'movl $82, %eax').
+	self assert: (assembly includesSubstring: '.quad .Llt.fn.lt_dispatch_probe.label.table_target').
+	self assert: (assembly includesSubstring: '.label.table_target:').
+	self assert: (assembly includesSubstring: 'movl $83, %eax')
+!
+testUnreachableStillValidates
+	self should: [self reachabilityAssembly: [:function |
+		| word |
+		word := function returnType.
+		{{CReturn expression: (CConst value: 91 type: word).
+			CReturn expression: (CRaw text: 'asm("int3")' type: word)}.
+		#()}]] raise: TranslationError
+!
+testUnresolvedDeadJumpIsNotHidden
+	| assembly |
+	assembly := self reachabilityAssembly: [:function |
+		{{CReturn expression: (CConst value: 101 type: function returnType).
+			CGoto label: 'missing'}.
+		#()}].
+	self assert: (assembly includesSubstring: 'jmp .Llt.fn.lt_dispatch_probe.label.missing')
 ! !

@@ -8,10 +8,16 @@ statement: aNode
 	(aNode isKindOf: CSwitch) ifTrue: [^self switchStatement: aNode].
 	(aNode isKindOf: CReturn) ifTrue: [^self returnStatement: aNode].
 	(aNode isKindOf: CGoto) ifTrue: [^self gotoStatement: aNode].
-	(aNode isKindOf: CLabel) ifTrue: [^self label: (self namedLabel: aNode name)].
+	(aNode isKindOf: CLabel) ifTrue: [^self statementLabel: aNode].
 	(aNode isKindOf: CBreak) ifTrue: [^self jump: self breakTarget].
 	(aNode isKindOf: CComment) ifTrue: [^self].
 	self error: 'unsupported native statement: ' , aNode class name
+!
+statementLabel: aNode
+	| name |
+	name := self namedLabel: aNode name.
+	reachability ifNotNil: [reachability computedTarget: name].
+	self label: name
 !
 returnStatement: aNode
 	aNode expression ifNotNil: [:value | self returnValue: value].
@@ -23,7 +29,7 @@ gotoStatement: aNode
 	target ifNil: [^self jump: (self namedLabel: aNode label)].
 	(self jumpThroughDispatchTable: target) ifTrue: [^self].
 	self expression: target.
-	self emit: 'jmp *%rax'
+	self emitComputedJump: 'jmp *%rax'
 !
 jumpThroughDispatchTable: aNode
 	"Evaluate the index before materializing the static table address."
@@ -35,11 +41,15 @@ jumpThroughDispatchTable: aNode
 	(table notNil and: [table endsWith: '(%rip)']) ifFalse: [^false].
 	self expression: aNode index.
 	self emit: 'leaq ' , table , ', %rcx'.
-	self emit: 'jmp *(%rcx,%rax,8)'.
+	self emitComputedJump: 'jmp *(%rcx,%rax,8)'.
 	^true
 !
+emitComputedJump: instruction
+	reachability ifNotNil: [reachability computedJump].
+	self emitTerminal: instruction
+!
 jump: aLabel
-	self emit: 'jmp ' , aLabel
+	self emitBranch: 'jmp' to: aLabel fallsThrough: false
 !
 breakTarget
 	breakLabel ifNil: [self error: 'break outside a native loop or switch'].
@@ -224,5 +234,5 @@ switchKey: aConstant wide: aBoolean target: aLabel
 					self emit: 'movabsq $' , value printString , ', %rcx'.
 					self emit: 'cmpq %rcx, %rax']]
 		ifFalse: [self emit: 'cmpl $' , value printString , ', %eax'].
-	self emit: 'je ' , aLabel
+	self emitBranch: 'je' to: aLabel fallsThrough: true
 ! !

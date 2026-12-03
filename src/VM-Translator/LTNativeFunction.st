@@ -1,5 +1,5 @@
 Object subclass: #LTNativeFunction
-	instanceVariableNames: 'module function stream prefix labelCounter returnLabel breakLabel entryGuard types locations parameters incomingLocations weights addressed staticTables hasCalls savedRegisters localBytes frameBytes temporaryBytes maximumTemporaryBytes callerHomes callerSites callerSlots stackForwarding'
+	instanceVariableNames: 'module function stream prefix labelCounter returnLabel breakLabel entryGuard types locations parameters incomingLocations weights addressed staticTables hasCalls savedRegisters localBytes frameBytes temporaryBytes maximumTemporaryBytes callerHomes callerSites callerSlots stackForwarding reachability'
 	classVariableNames: ''
 	package: 'VM-Translator'!
 
@@ -12,7 +12,7 @@ generate: aTCFunction on: aModuleEmitter
 
 !LTNativeFunction methodsFor: 'generating'!
 generate: aTCFunction on: aModuleEmitter
-	| assembly optimizer translated names |
+	| assembly optimizer translated names bodyEnd bodyReachability |
 	module := aModuleEmitter.
 	function := aTCFunction function.
 	module validateSymbol: function cName.
@@ -32,14 +32,18 @@ generate: aTCFunction on: aModuleEmitter
 	self allocate: translated coldNames: optimizer captureNames.
 	self prepareStackForwarding.
 	stream := WriteStream on: String new.
+	reachability := LTNativeReachability new.
 	self statement: (self extractEntryGuardFrom: translated).
 	temporaryBytes = 0 ifFalse: [self error: 'unbalanced expression stack'].
 	self finalizeFrame.
 	self epilogue.
+	bodyEnd := stream position.
+	bodyReachability := reachability.
+	reachability := nil.
 	self emitRecursiveLeafVariants.
-	self emitStaticTables.
+	self emitStaticTablesKeepingTargetsIn: bodyReachability.
 	self emit: '.size ' , function cName , ', .-' , function cName.
-	assembly := stream contents.
+	assembly := bodyReachability prune: stream contents through: bodyEnd.
 	stackForwarding reset.
 	stream := WriteStream on: String new.
 	self prologue.
@@ -69,12 +73,12 @@ epilogue
 	self needsFramePointer ifTrue: [
 		savedRegisters isEmpty ifTrue: [
 			self emit: 'leave'.
-			^self emit: 'ret'].
+			^self emitTerminal: 'ret'].
 		frameBytes > 0 ifTrue: [
 			self emit: 'leaq -' , (savedRegisters size * 8) printString , '(%rbp), %rsp']].
 	savedRegisters reverseDo: [:r | self emit: 'popq ' , r].
 	self needsFramePointer ifTrue: [self emit: 'popq %rbp'].
-	self emit: 'ret'
+	self emitTerminal: 'ret'
 !
 needsFramePointer
 	^hasCalls or: [frameBytes > 0 or: [incomingLocations anySatisfy: [:loc | loc isInteger]]]
@@ -198,13 +202,17 @@ allocateStatic: aDeclaration
 	locations at: aDeclaration name put: symbol , '(%rip)'.
 	staticTables add: symbol -> table
 !
-emitStaticTables
+emitStaticTablesKeepingTargetsIn: aReachability
 	staticTables isEmpty ifTrue: [^self].
 	self emit: '.pushsection .data.rel.ro.local,"aw",@progbits'.
 	staticTables do: [:entry |
 		self emit: '.p2align 3'.
 		self label: entry key.
-		entry value labels do: [:name | self emit: '.quad ' , (self namedLabel: name)]].
+		entry value labels do: [:name |
+			| target |
+			target := self namedLabel: name.
+			aReachability addressTaken: target.
+			self emit: '.quad ' , target]].
 	self emit: '.popsection'
 !
 finalizeFrame
@@ -357,6 +365,23 @@ prepareStackForwarding
 	stackForwarding := LTNativeStackForwarding new privateSlots: private
 !
 emit: aString
+	"Unclassified assembly must not participate in the graph."
+	(reachability notNil and: [
+		aString first = $. or: [aString first = $j or: [
+			aString = 'ret' or: [aString = 'ud2']]]]) ifTrue: [reachability opaque].
+	self emitInstruction: aString
+!
+emitBranch: instruction to: target fallsThrough: fallsThrough
+	self emitInstruction: instruction , ' ' , target.
+	reachability ifNotNil: [
+		reachability endAt: stream position target: target fallsThrough: fallsThrough]
+!
+emitTerminal: instruction
+	self emitInstruction: instruction.
+	reachability ifNotNil: [
+		reachability endAt: stream position target: nil fallsThrough: false]
+!
+emitInstruction: aString
 	stackForwarding ifNotNil: [stackForwarding reset].
 	self emitMove: aString
 !
@@ -365,6 +390,7 @@ emitMove: aString
 	stream tab; nextPutAll: aString; lf
 !
 label: aString
+	reachability ifNotNil: [reachability label: aString at: stream position].
 	stackForwarding ifNotNil: [stackForwarding reset].
 	stream nextPutAll: aString; nextPut: $:; lf
 !
