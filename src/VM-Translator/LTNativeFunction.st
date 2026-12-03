@@ -12,7 +12,7 @@ generate: aTCFunction on: aModuleEmitter
 
 !LTNativeFunction methodsFor: 'generating'!
 generate: aTCFunction on: aModuleEmitter
-	| body prologue |
+	| assembly optimizer translated |
 	module := aModuleEmitter.
 	function := aTCFunction function.
 	module validateSymbol: function cName.
@@ -24,19 +24,21 @@ generate: aTCFunction on: aModuleEmitter
 	maximumTemporaryBytes := 0.
 	self checkABI: function functionType.
 	self checkReturnType: self returnType.
-	self allocate: aTCFunction.
+	optimizer := LTNativeLoopOptimizer new.
+	translated := optimizer optimize: aTCFunction parameters: self parameterNames.
+	self allocate: translated coldNames: optimizer captureNames.
 	stream := WriteStream on: String new.
-	self statement: (self extractEntryGuardFrom: aTCFunction body).
+	self statement: (self extractEntryGuardFrom: translated).
 	temporaryBytes = 0 ifFalse: [self error: 'unbalanced expression stack'].
 	self finalizeFrame.
 	self epilogue.
+	self emitRecursiveLeafVariants.
 	self emitStaticTables.
-	body := stream contents.
+	self emit: '.size ' , function cName , ', .-' , function cName.
+	assembly := stream contents.
 	stream := WriteStream on: String new.
 	self prologue.
-	prologue := stream contents.
-	^prologue , body , (String streamContents: [:s |
-		s tab; nextPutAll: '.size ' , function cName , ', .-' , function cName; lf])
+	^stream contents , assembly
 !
 prologue
 	| name |
@@ -47,6 +49,9 @@ prologue
 	self emit: '.type ' , name , ', @function'.
 	self label: name.
 	self emitEntryGuard.
+	self emitFrame
+!
+emitFrame
 	self needsFramePointer ifTrue: [
 		self emit: 'pushq %rbp'.
 		self emit: 'movq %rsp, %rbp'].
@@ -72,7 +77,21 @@ needsFramePointer
 
 !LTNativeFunction methodsFor: 'allocation'!
 allocate: aTCFunction
-	| names order parameterIndices ranked registers allocation |
+	^self allocate: aTCFunction coldNames: #()
+!
+allocate: aTCFunction coldNames: coldNames
+	| body declarations names tables |
+	body := aTCFunction body.
+	declarations := aTCFunction locals.
+	tables := declarations select: [:d | d isStatic].
+	self prepareStorage: declarations.
+	self scan: body weight: 1.
+	coldNames do: [:name | weights at: name put: 0].
+	names := parameters , ((declarations reject: [:d | d isStatic]) collect: [:d | d name]).
+	self allocateRegistersFor: names body: body tables: tables.
+	self allocateSpillsFor: names
+!
+prepareStorage: declarations
 	types := Dictionary new.
 	locations := Dictionary new.
 	weights := Dictionary new.
@@ -80,35 +99,51 @@ allocate: aTCFunction
 	hasCalls := false.
 	staticTables := OrderedCollection new.
 	parameters := self parameterNames.
-	parameters with: function functionType parameterTypes do: [:n :t |
-		self requireScalarType: (self valueType: t).
-		types at: n put: (self valueType: t)].
+	parameters with: function functionType parameterTypes do: [:n :declared |
+		| type |
+		type := declared isArray ifTrue: [self valueType: declared] ifFalse: [declared].
+		self requireScalarType: type.
+		types at: n put: type].
 	incomingLocations := self argumentLocationsFor: (parameters collect: [:n | types at: n]).
-	aTCFunction locals do: [:d |
+	declarations do: [:d |
 		d isStatic
 			ifTrue: [self allocateStatic: d]
 			ifFalse: [
 				d initializer notNil ifTrue: [self error: 'initialized stack local ' , d name].
-				types at: d name put: d type]].
-	self scan: aTCFunction body weight: 1.
-	names := parameters , ((aTCFunction locals reject: [:d | d isStatic]) collect: [:d | d name]).
+				types at: d name put: d type]]
+!
+allocateRegistersFor: names body: body tables: tables
+	| order ranked registers allocation homes |
 	order := Dictionary new.
 	names doWithIndex: [:n :i | order at: n put: i].
-	parameterIndices := Dictionary new.
-	parameters doWithIndex: [:n :i | parameterIndices at: n put: i].
 	ranked := (names select: [:n |
 		(weights includesKey: n) and: [(addressed includes: n) not and: [
-			self isScalarType: (types at: n)]]]) asSortedCollection: [:a :b |
+			self canAllocateRegisterFor: (types at: n)]]]) asSortedCollection: [:a :b |
 		(weights at: a) > (weights at: b) or: [(weights at: a) = (weights at: b) and: [
 			(order at: a) < (order at: b)]]].
 	registers := OrderedCollection new.
 	hasCalls ifFalse: [registers addAll: #('%rdi' '%rsi' '%r8' '%r9')].
 	registers addAll: self nonvolatileRegisters.
 	allocation := LTNativeAllocation new
-		allocate: ranked body: aTCFunction body parameters: parameters incoming: incomingLocations
-		registers: registers dispatchTables: (aTCFunction locals select: [:d | d isStatic]).
+		allocate: ranked body: body parameters: parameters incoming: incomingLocations
+		registers: registers dispatchTables: tables.
 	allocation keysAndValuesDo: [:n :r | locations at: n put: r].
-	savedRegisters := self nonvolatileRegisters select: [:r | locations values includes: r].
+	homes := allocation values asSet.
+	savedRegisters := self nonvolatileRegisters select: [:r | homes includes: r]
+!
+canAllocateRegisterFor: type
+	| base |
+	(self isScalarType: type) ifFalse: [^false].
+	base := type.
+	[base isKindOf: CTypedefType] whileTrue: [
+		(#('atomic_int' 'atomic_bool') includes: base name) ifTrue: [^false].
+		base := base base].
+	^(#('atomic_int' 'atomic_bool') includes: base name) not
+!
+allocateSpillsFor: names
+	| parameterIndices |
+	parameterIndices := Dictionary new.
+	parameters doWithIndex: [:n :i | parameterIndices at: n put: i].
 	localBytes := savedRegisters size * 8.
 	names do: [:n |
 		((weights includesKey: n) and: [(locations includesKey: n) not]) ifTrue: [
@@ -271,13 +306,7 @@ namedLabel: aString
 	module validateSymbol: aString.
 	^prefix , 'label.' , aString
 !
-localLabel: aString
-	^self namedLabel: aString
-!
 returnLabel
-	^returnLabel
-!
-epilogueLabel
 	^returnLabel
 !
 returnType
@@ -286,19 +315,10 @@ returnType
 module
 	^module
 !
-moduleEmitter
-	^module
-!
-stringLabel: aString
-	^module stringLabel: aString
-!
 pushRax
-	^self pushRegister: '%rax'
-!
-pushRegister: aString
 	temporaryBytes := temporaryBytes + 8.
 	maximumTemporaryBytes := maximumTemporaryBytes max: temporaryBytes.
-	self emit: 'movq ' , aString , ', ' , self currentTemporary
+	self emit: 'movq %rax, ' , self currentTemporary
 !
 popInto: aString
 	self emit: 'movq ' , self currentTemporary , ', ' , aString.
@@ -467,56 +487,64 @@ checkABI: aCFunctionType
 	(abi isNil or: [abi = 'sysv_abi']) ifFalse: [self error: 'unsupported native calling convention ' , abi]
 !
 call: aCCall
-	| callee args signature direct argumentTypes placement stackBytes firstIndex argumentLoc |
+	| callee args signature argumentTypes placement stackBytes |
 	(self emitIntrinsic: aCCall) ifTrue: [^self].
 	(self vectorIntrinsic: aCCall) ifTrue: [^self].
 	callee := aCCall function.
 	args := aCCall arguments.
-	direct := callee isString.
-	signature := direct
-		ifTrue: [
-			module validateSymbol: callee.
-			module signatureFor: callee]
-		ifFalse: [callee type target].
-	signature isNil ifTrue: [
-		^self error: ((module isGlobal: callee)
-			ifTrue: ['cannot call native data symbol ' , callee]
-			ifFalse: ['undeclared native function ' , callee])].
+	signature := self signatureForCall: callee.
 	hasCalls ifFalse: [self error: 'native call not accounted for in frame allocation'].
 	self checkABI: signature.
 	self checkReturnType: aCCall type.
 	argumentTypes := self callArgumentTypes: args signature: signature.
 	placement := self argumentLocationsFor: argumentTypes.
 	"Stage values before changing any ABI register or moving %rsp."
-	direct ifFalse: [
+	callee isString ifFalse: [
 		self expression: callee.
 		self pushRax].
-	firstIndex := 1.
-	args isEmpty ifFalse: [
-		(placement first isString) ifTrue: [firstIndex := 2].
-		args size to: firstIndex by: -1 do: [:i |
-			self argumentValue: (args at: i) as: (argumentTypes at: i).
-			self pushRax].
-		firstIndex = 2 ifTrue: [
-			self argumentValue: args first as: argumentTypes first.
-			argumentLoc := placement first.
-			(argumentLoc beginsWith: '%xmm')
-				ifTrue: [self moveFloat: argumentTypes first from: '%rax' to: argumentLoc]
-				ifFalse: [self emit: 'movq %rax, ' , argumentLoc]]].
+	self stageArguments: args types: argumentTypes into: placement.
 	stackBytes := self outgoingStackBytes: placement.
 	stackBytes > 0 ifTrue: [self emit: 'subq $' , stackBytes printString , ', %rsp'].
-	firstIndex to: args size do: [:i | self popArgument: (argumentTypes at: i) into: (placement at: i)].
-	direct ifFalse: [self popInto: '%r11'].
+	2 to: args size do: [:i | self popArgument: (argumentTypes at: i) into: (placement at: i)].
+	callee isString ifFalse: [self popInto: '%r11'].
 	signature isVariadic ifTrue: [self setVectorArgumentCount: argumentTypes locations: placement].
-	direct
+	callee isString
 		ifTrue: [self emitDirectCall: aCCall]
 		ifFalse: [self emit: 'call *%r11'].
 	stackBytes > 0 ifTrue: [self emit: 'addq $' , stackBytes printString , ', %rsp'].
 	self readCallResult: aCCall type
 !
+signatureForCall: callee
+	| signature |
+	callee isString ifFalse: [
+		^callee type isFunction ifTrue: [callee type] ifFalse: [callee type target]].
+	module validateSymbol: callee.
+	signature := module signatureFor: callee.
+	signature ifNotNil: [^signature].
+	^self error: ((module isGlobal: callee)
+		ifTrue: ['cannot call native data symbol ' , callee]
+		ifFalse: ['undeclared native function ' , callee])
+!
+stageArguments: args types: types into: placement
+	| first |
+	args isEmpty ifTrue: [^self].
+	args size to: 2 by: -1 do: [:i |
+		self argumentValue: (args at: i) as: (types at: i).
+		self pushRax].
+	"The first scalar argument always gets a register."
+	self argumentValue: args first as: types first.
+	first := placement first.
+	(first beginsWith: '%xmm')
+		ifTrue: [self moveFloat: types first from: '%rax' to: first]
+		ifFalse: [self emit: 'movq %rax, ' , first]
+!
 callArgumentTypes: args signature: signature
-	| fixed types |
+	| fixed types variadic |
 	fixed := signature parameterTypes.
+	variadic := signature isVariadic.
+	(variadic ifTrue: [args size >= fixed size] ifFalse: [args size = fixed size]) ifFalse: [
+		^self error: 'native call expects ' , (variadic ifTrue: ['at least '] ifFalse: ['']) ,
+			fixed size printString , ' arguments, got ' , args size printString].
 	types := OrderedCollection new.
 	args doWithIndex: [:arg :i |
 		| actual type |
@@ -560,12 +588,4 @@ readCallResult: type
 	type isVoid ifTrue: [^self].
 	type isFloat ifTrue: [^self moveFloat: type from: '%xmm0' to: '%rax'].
 	self loadType: type from: '%rax' into: '%rax'
-! !
-
-!TCFunction methodsFor: '*VM-Translator-native'!
-locals
-	^locals
-!
-body
-	^body
 ! !

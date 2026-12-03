@@ -520,6 +520,15 @@ setCondition: c ifTrue: t ifFalse: f
 !
 precedence
 	^3
+!
+condition
+	^condition
+!
+trueExpression
+	^ifTrue
+!
+falseExpression
+	^ifFalse
 ! !
 
 !CConditional methodsFor: 'testing'!

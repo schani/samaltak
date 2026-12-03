@@ -9,12 +9,9 @@ import sys
 import tempfile
 
 
-ROOT = Path(__file__).resolve().parents[2]
-
-
 def generate(image, vm, output):
     path = str(output).replace("'", "''")
-    subprocess.run([vm, image, "--headless", "--load", ROOT / "src/VM-Translator", "--eval", f"""
+    subprocess.run([vm, image, "--headless", "--eval", f"""
         [| translator emitter core platform rows s dispatch |
          translator := VMTranslator modules: {{FFIPrimitives. SDLPlatform}} header: 'probe'.
          emitter := LTNativeModule new instVarNamed: 'strings' put: Dictionary new; yourself.
@@ -38,7 +35,7 @@ def generate(image, vm, output):
          Smalltalk quit: 0] on: Error do: [:e |
             Smalltalk vm stderrWrite: e messageText, (String with: Character lf).
             Smalltalk quit: 1]
-    """], check=True, cwd=ROOT)
+    """], check=True)
     # Test targets only: make the mixed FP/integer arguments independently observable.
     with output.open("a") as stream:
         stream.write("""

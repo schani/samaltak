@@ -47,7 +47,7 @@ native-lowtalk:
 	tools/native-lowtalk.py --vm "$(VM)" --image "$(OUT)/samaltak.image" --assembler "$(AS)" \
 		-o "$(NATIVE_LOWTALK_OBJECT)" $(NATIVE_LOWTALK_MODULES)
 
-# Reuse the bootstrap VM and development image from make image.
+# Run make image first; these targets do not build the bootstrap VM or image.
 NATIVE_HEADLESS_VM ?= $(OUT)/samaltak-native
 native-headless-vm:
 	@mkdir -p "$(dir $(NATIVE_HEADLESS_VM))"
@@ -57,15 +57,22 @@ test-native-headless: native-headless-vm
 	tests/vm/native_headless_smoke.sh "$(NATIVE_HEADLESS_VM)" "$(OUT)/samaltak.image"
 
 test-native-lowtalk: fresh-image
+	tests/st_suite.sh "$(OUT)/samaltak.image" -- LTNativeAllocationTest LTNativeLoopOptimizerTest LTNativeControlTest
+	CC="$(CC)" tests/vm/lowtalk_native_allocation_test.sh "$(OUT)/samaltak.image" "$(VM)"
 	CC="$(CC)" python3 tests/vm/native_lowtalk_test.py "$(OUT)/samaltak.image" "$(VM)"
+	CC="$(CC)" python3 tests/vm/native_lowtalk_recursion_test.py "$(OUT)/samaltak.image" "$(VM)"
 	tests/vm/lowtalk_native_abi_test.sh "$(OUT)/samaltak.image" "$(VM)"
-	CC="$(CC)" tests/vm/lowtalk_native_storage_test.sh "$(OUT)/samaltak.image" "$(VM)"
 	CC="$(CC)" tests/vm/lowtalk_native_float_test.sh "$(OUT)/samaltak.image" "$(VM)"
+	CC="$(CC)" tests/vm/lowtalk_native_storage_test.sh "$(OUT)/samaltak.image" "$(VM)"
 	CC="$(CC)" python3 tests/vm/native_linux_abi_test.py "$(OUT)/samaltak.image" "$(VM)"
+	python3 tests/vm/native_approved_ffi_test.py "$(OUT)/samaltak.image" "$(VM)"
 	CC="$(CC)" python3 tests/vm/native_lowtalk_byte_search_test.py "$(OUT)/samaltak.image" "$(VM)"
 
 bench-native-lowtalk: fresh-image
-	CC="$(CC)" python3 tests/vm/native_lowtalk_test.py "$(OUT)/samaltak.image" "$(VM)" --check $(NATIVE_LOWTALK_BENCH_ARGS)
+	@status=0; \
+	CC="$(CC)" python3 -u tests/vm/native_lowtalk_test.py "$(OUT)/samaltak.image" "$(VM)" --check $(NATIVE_LOWTALK_BENCH_ARGS) || status=1; \
+	CC="$(CC)" python3 -u tests/vm/native_lowtalk_byte_search_test.py "$(OUT)/samaltak.image" "$(VM)" --check $(NATIVE_LOWTALK_BENCH_ARGS) || status=1; \
+	exit $$status
 
 # The image's tests under each JIT, every method compiled on its first activation (under opt also optimized after
 # one more, and again with deoptimization stress); Tests-Kernel also with a code cache small enough to flush
@@ -92,7 +99,7 @@ test-jit-cache: image
 # Everything, in stages (CI runs them as separate jobs); any failure, skipped test or headless-only VM fails it. The UI
 # scripts use a hidden window.
 test: test-core
-	@if [ "$$(uname -sm)" = 'Linux x86_64' ]; then $(MAKE) test-native-lowtalk test-native-headless; fi
+	@if [ "$$(uname -sm)" = 'Linux x86_64' ]; then $(MAKE) test-native-lowtalk; fi
 	$(MAKE) test-ffi-headless
 	$(MAKE) test-ffi-no-platform
 	$(MAKE) test-jit

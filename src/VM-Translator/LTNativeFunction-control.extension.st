@@ -18,9 +18,25 @@ returnStatement: aNode
 	self jump: returnLabel
 !
 gotoStatement: aNode
-	aNode computed ifNil: [^self jump: (self namedLabel: aNode label)].
-	self expression: aNode computed.
+	| target |
+	target := aNode computed.
+	target ifNil: [^self jump: (self namedLabel: aNode label)].
+	(self jumpThroughDispatchTable: target) ifTrue: [^self].
+	self expression: target.
 	self emit: 'jmp *%rax'
+!
+jumpThroughDispatchTable: aNode
+	"Evaluate the index before materializing the static table address."
+	| base table |
+	(aNode isKindOf: CIndex) ifFalse: [^false].
+	base := aNode base.
+	((base isKindOf: CVarRef) and: [base type isArray and: [base type target isPointer]]) ifFalse: [^false].
+	table := self variableOperand: base.
+	(table notNil and: [table endsWith: '(%rip)']) ifFalse: [^false].
+	self expression: aNode index.
+	self emit: 'leaq ' , table , ', %rcx'.
+	self emit: 'jmp *(%rcx,%rax,8)'.
+	^true
 !
 jump: aLabel
 	self emit: 'jmp ' , aLabel
@@ -97,6 +113,7 @@ forStatement: aNode
 !
 loop: aBody condition: aCondition step: aStep
 	| top test done |
+	(self trySplitLoop: aBody condition: aCondition step: aStep) ifTrue: [^self].
 	top := self freshLabel.
 	done := self freshLabel.
 	aCondition ifNotNil: [
@@ -111,6 +128,67 @@ loop: aBody condition: aCondition step: aStep
 			self label: test.
 			self branchOn: aCondition ifTrue: true to: top].
 	self label: done
+!
+trySplitLoop: aBody condition: condition step: step
+	"Duplicate a cheap latch to avoid an unconditional join on either path."
+	| statements tail count increment top test alternative done |
+	((condition isKindOf: CBinary) and: [
+		(self isExpressionComparison: condition operator) and: [
+			(self preservesExpressionScratch: condition left) and: [
+				self preservesExpressionScratch: condition right]]]) ifFalse: [^false].
+	statements := aBody statements.
+	statements isEmpty ifTrue: [^false].
+	tail := statements last.
+	count := 1.
+	increment := step.
+	(tail isKindOf: CExprStatement) ifTrue: [
+		(step notNil or: [statements size < 2]) ifTrue: [^false].
+		increment := tail expression.
+		count := 2.
+		tail := statements at: statements size - 1].
+	((tail isKindOf: CIf) and: [tail thenBlock isEmpty not and: [
+		tail elseBlock notNil and: [tail elseBlock isEmpty not]]]) ifFalse: [^false].
+	(tail thenBlock endsControlFlow or: [tail elseBlock endsControlFlow]) ifTrue: [^false].
+	(increment notNil and: [(self isCheapLoopUpdate: increment) not]) ifTrue: [^false].
+	top := self freshLabel.
+	test := self freshLabel.
+	alternative := self freshLabel.
+	done := self freshLabel.
+	self jump: test.
+	self withBreakTarget: done do: [
+		self label: alternative.
+		self statement: tail elseBlock.
+		increment ifNotNil: [self effectExpression: increment].
+		self label: test.
+		self branchOn: condition ifTrue: false to: done.
+		self label: top.
+		(statements allButLast: count) do: [:s | self statement: s].
+		self branchOn: tail condition ifTrue: false to: alternative.
+		self statement: tail thenBlock.
+		increment ifNotNil: [self effectExpression: increment].
+		self branchOn: condition ifTrue: true to: top].
+	self label: done.
+	^true
+!
+isCheapLoopUpdate: aNode
+	| dest type op right |
+	(aNode isKindOf: CBinary) ifFalse: [^false].
+	type := aNode left type.
+	(aNode left isVariable and: [type isInteger and: [type size = 8]]) ifFalse: [^false].
+	dest := self registerOfVariable: aNode left.
+	dest isNil ifTrue: [^false].
+	op := aNode operator.
+	right := aNode right.
+	op = '='
+		ifTrue: [
+			((right isKindOf: CBinary) and: [
+				(#('+' '-') includes: right operator) and: [
+					right left type isInteger and: [right left type size = 8 and: [
+						(self expressionRegister: right left width: 8) = dest]]]]) ifFalse: [^false].
+			right := right right]
+		ifFalse: [(#('+=' '-=') includes: op) ifFalse: [^false]].
+	^(right isKindOf: CConst) and: [
+		right type isInteger and: [(self directIntegerOperand: right type: type shift: false) notNil]]
 ! !
 
 !LTNativeFunction methodsFor: 'switches'!

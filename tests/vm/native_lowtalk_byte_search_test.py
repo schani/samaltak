@@ -63,12 +63,11 @@ int64_t repeat_search(uint8_t *needle, int64_t m, uint8_t *haystack,
     return checksum;
 }
 """)
-    cc = shlex.split(os.environ.get("CC") or "cc")
     implementations = []
     for name, source in (("C", c_dir / "byte_search.c"), ("native", obj)):
         so = directory / f"{name}.so"
         subprocess.run(
-            [*cc, "-std=gnu11", "-O2", "-DSAMALTAK_NO_PLATFORM", "-fPIC", "-shared",
+            [*args.cc, "-std=gnu11", "-O2", "-DSAMALTAK_NO_PLATFORM", "-fPIC", "-shared",
              "-Wl,-z,defs", "-o", so, wrapper, source], check=True,
         )
         library = ct.CDLL(str(so), mode=os.RTLD_LOCAL)
@@ -142,12 +141,16 @@ def differential(implementations):
 def benchmark(implementations, runs):
     needle = b"\xf5" + b"x" * 17 + b"\xf5"
     decoy = b"\xf5" + b"y" * 17 + b"\xf5"
+    short_needle = b"\xf5" + b"x" * 16 + b"\xf5"
+    short_decoy = b"\xf5" + b"x" * 15 + b"y\xf5"
     workloads = (
         ("scalar hit", b"0123456789", b"567", 2, 2_000_000),
         ("vector tail hit", bytes(94) + needle, needle, 3, 800_000),
         ("long miss", bytes(128 * 1024), needle, 0, 8000),
         ("false candidates", decoy * 127 + needle, needle, 0, 3000),
+        ("short middle", short_decoy * 127 + short_needle, short_needle, 0, 3000),
     )
+    over_budget = []
     print(f"{'workload':<18} {'C -O2 (ms)':>10} {'native (ms)':>12} {'delta':>9}")
     for label, haystack, needle, start, count in workloads:
         a = ct.create_string_buffer(haystack)
@@ -166,7 +169,11 @@ def benchmark(implementations, runs):
                 if run >= 0:
                     timings[i].append(elapsed)
         c_ns, native_ns = map(median, timings)
-        print(f"{label:<18} {c_ns / 1e6:10.3f} {native_ns / 1e6:12.3f} {native_ns / c_ns - 1:+9.1%}")
+        ratio = native_ns / c_ns
+        print(f"{label:<18} {c_ns / 1e6:10.3f} {native_ns / 1e6:12.3f} {ratio - 1:+9.1%}")
+        if ratio > 1.05:
+            over_budget.append(label)
+    return over_budget
 
 
 def main():
@@ -174,25 +181,33 @@ def main():
     parser.add_argument("image", type=Path)
     parser.add_argument("vm", type=Path)
     parser.add_argument("--bench", action="store_true", help="report paired process CPU medians")
+    parser.add_argument("--check", action="store_true", help="fail if any native median is >5%% slower")
     parser.add_argument("--runs", type=int, default=11)
     parser.add_argument("--cpu", type=int, help="benchmark CPU (default: first allowed)")
+    parser.add_argument("--build-dir", type=Path, help="keep generated files in its byte-search subdirectory")
     args = parser.parse_args()
     args.image, args.vm = args.image.resolve(), args.vm.resolve()
+    args.cc = shlex.split(os.environ.get("CC") or "cc")
     if args.runs < 3 or args.runs % 2 == 0:
         parser.error("--runs must be odd and at least 3")
     faulthandler.enable()
     try:
         with tempfile.TemporaryDirectory(prefix="native-byte-search-") as tmp:
-            implementations = build_backends(args, Path(tmp))
+            directory = args.build_dir.resolve() / "byte-search" if args.build_dir else Path(tmp)
+            directory.mkdir(exist_ok=True, parents=True)
+            implementations = build_backends(args, directory)
             differential(implementations)
-            if args.bench:
+            if args.bench or args.check:
                 allowed = os.sched_getaffinity(0)
                 cpu = min(allowed) if args.cpu is None else args.cpu
                 if cpu not in allowed:
                     parser.error(f"CPU {cpu} is not allowed")
+                version = subprocess.check_output([*args.cc, "--version"], text=True).splitlines()[0]
                 os.sched_setaffinity(0, {cpu})
-                print(f"CPU {cpu}, {args.runs} pairs")
-                benchmark(implementations, args.runs)
+                print(f"{version}; CPU {cpu}; {args.runs} pairs; median process CPU time")
+                over_budget = benchmark(implementations, args.runs)
+                if args.check and over_budget:
+                    parser.exit(1, f"native ByteSearch: >5% slower: {', '.join(over_budget)}\n")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"native ByteSearch: {error}\n")
 

@@ -28,9 +28,7 @@ setFunctions: cFunctions modules: tModules selected: selected translator: aTrans
 	translator referencedExterns do: [:ext |
 		(self supportsOSOf: ext library) ifTrue: [self addExtern: ext]].
 	self addExtern: (translator externFor: #memset:value:size: library: LibC).
-	(self libraryForFunction: 'CPU_COUNT') == LinuxJit ifTrue: [
-		self addSignature: (translator registry parsePrototype: 'int __sched_cpucount(size_t size, const cpu_set_t *set)') second
-			named: '__sched_cpucount'].
+	(self libraryForFunction: 'CPU_COUNT') == LinuxJit ifTrue: [self addCPUCountSignature].
 	translator primitives notEmpty ifTrue: [
 		self addGlobal: 'vm_primitive_table' type: (translator registry parse: 'PrimitiveEntry[1]') external: true.
 		self addGlobal: 'vm_primitive_count' type: (translator registry at: 'int') external: true].
@@ -150,11 +148,13 @@ addFunction: aTFunction native: aBoolean
 addSignature: aCFunctionType named: aString
 	(globals includesKey: aString) ifTrue: [self fail: 'duplicate symbol ' , aString].
 	(signatures at: aString ifAbsent: [nil]) ifNotNil: [:previous |
-		(previous returnType = aCFunctionType returnType and: [
-			previous parameterTypes = aCFunctionType parameterTypes and: [
-			previous isVariadic = aCFunctionType isVariadic and: [previous abi = aCFunctionType abi]]]) ifFalse: [
-				self fail: 'conflicting declarations of ' , aString]].
+		(self samePrototype: previous as: aCFunctionType) ifFalse: [
+			self fail: 'conflicting declarations of ' , aString]].
 	signatures at: aString put: aCFunctionType
+!
+samePrototype: a as: b
+	^a returnType = b returnType and: [a parameterTypes = b parameterTypes and: [
+		a isVariadic = b isVariadic and: [a abi = b abi]]]
 !
 addGlobal: aString type: aCType external: aBoolean
 	self validateSymbol: aString.
@@ -168,15 +168,51 @@ addExtern: aTExtern
 	name := aTExtern cName.
 	type := aTExtern type.
 	aTExtern kind == #function ifTrue: [
+		| owners intrinsicLibrary |
 		self validateSymbol: name.
 		(functions includesKey: name) ifTrue: [self fail: 'duplicate symbol ' , name].
-		(libraries at: name ifAbsentPut: [IdentitySet new]) add: aTExtern library.
-		(name beginsWith: '__builtin_') ifFalse: [
-			(#('CPU_COUNT' 'samaltak_cycles') includes: name) ifFalse: [
-				self addSignature: type named: name]]].
+		owners := libraries at: name ifAbsentPut: [IdentitySet new].
+		owners add: aTExtern library.
+		intrinsicLibrary := self intrinsicLibraryFor: name.
+		(owners size > 1 and: [owners includes: intrinsicLibrary]) ifTrue: [
+			self fail: 'ambiguous native intrinsic ' , name].
+		aTExtern library == intrinsicLibrary ifTrue: [
+			(self samePrototype: type as: (self intrinsicPrototypeFor: name)) ifFalse: [
+				self fail: 'invalid native intrinsic prototype for ' , name].
+			^self].
+		(name beginsWith: '__builtin_') ifFalse: [self addSignature: type named: name]].
 	aTExtern kind == #variable ifTrue: [
 		((externalGlobals includes: name) and: [(globals at: name) = type]) ifTrue: [^self].
 		self addGlobal: name type: type external: true]
+!
+intrinsicLibraryFor: aString
+	aString = 'CPU_COUNT' ifTrue: [^LinuxJit].
+	aString = 'samaltak_cycles' ifTrue: [^CycleCounter].
+	^nil
+!
+intrinsicPrototypeFor: aString
+	| registry |
+	registry := translator registry.
+	aString = 'CPU_COUNT' ifTrue: [
+		^CFunctionType returning: (registry at: 'int') parameters: {self constCPUSetPointer}
+			names: #('set') variadic: false].
+	^CFunctionType returning: (registry at: 'uint64_t') parameters: #() names: #() variadic: false
+!
+constCPUSetPointer
+	^(CConstType on: (translator registry at: 'cpu_set_t')) pointer
+!
+addCPUCountSignature
+	| registry type name |
+	name := '__sched_cpucount'.
+	((functions includesKey: name) or: [libraries includesKey: name]) ifTrue: [
+		self fail: 'reserved native symbol ' , name].
+	registry := translator registry.
+	type := CFunctionType
+		returning: (registry at: 'int')
+		parameters: {registry at: 'size_t'. self constCPUSetPointer}
+		names: #('size' 'set')
+		variadic: false.
+	self addSignature: type named: name
 !
 signatureFor: aString
 	^signatures at: aString ifAbsent: [nil]
@@ -201,7 +237,7 @@ fail: aString
 
 !LTNativeModule methodsFor: 'data'!
 stringLabel: aString
-	^strings at: aString ifAbsentPut: ['.Llt_string_' , (strings size + 1) printString]
+	^strings at: aString ifAbsentPut: ['.Llt.data.string.' , (strings size + 1) printString]
 !
 emitStringsOn: aStream
 	strings isEmpty ifTrue: [^self].

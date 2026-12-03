@@ -35,16 +35,15 @@ vectorIntrinsic: aCall into: destination
 	name = '_mm_set1_epi8' ifTrue: [
 		(args size = 1 and: [args first type isInteger]) ifFalse: [^self unsupportedExpression: aCall].
 		self expression: args first.
-		self emit: 'movzbl %al, %eax'.
-		self emit: 'imull $16843009, %eax, %eax'.
 		self emit: 'movd %eax, ' , destination.
+		self emit: 'punpcklbw ' , destination , ', ' , destination.
+		self emit: 'punpcklwd ' , destination , ', ' , destination.
 		self emit: 'pshufd $0, ' , destination , ', ' , destination.
 		^true].
 	name = '_mm_loadu_si128' ifTrue: [
 		(args size = 1 and: [args first type isPointerLike and: [self isNativeVector: args first type target]])
 			ifFalse: [^self unsupportedExpression: aCall].
-		self expression: args first.
-		self emit: 'movdqu (%rax), ' , destination.
+		self emit: 'movdqu ' , (self vectorLoadOperand: args first) , ', ' , destination.
 		^true].
 	((#('_mm_cmpeq_epi8' '_mm_and_si128') includes: name) and: [
 		args size = 2 and: [args allSatisfy: [:arg | self isNativeVector: arg type]]])
@@ -53,6 +52,16 @@ vectorIntrinsic: aCall into: destination
 		instruction: (name = '_mm_cmpeq_epi8' ifTrue: ['pcmpeqb'] ifFalse: ['pand'])
 		into: destination.
 	^true
+!
+vectorLoadOperand: pointer
+	| base |
+	base := pointer.
+	"Pointer casts change the type, not the address. Index in units of the original type."
+	[(base isKindOf: CCast) and: [base operand type isPointerLike]] whileTrue: [base := base operand].
+	((base isKindOf: CBinary) and: [base operator = '+' and: [
+		base left type isPointerLike and: [base right type isInteger]]]) ifTrue: [
+		^self memoryOperandOf: (CIndex base: base left index: base right type: base left type target)].
+	^self memoryOperandOf: (CUnary operator: '*' operand: base type: base type target)
 !
 vectorExpression: aNode into: destination
 	destination = '%xmm15' ifTrue: [^self expression: aNode].

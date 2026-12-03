@@ -72,7 +72,7 @@ testDispatchTableBackedgeAllowsOtherLocalsToReuse
 	type := CArrayType of: (CPointerType to: (CTypeRegistry default at: 'void')) count: 1.
 	table := (CDeclaration name: 'ops' type: type initializer: (CDispatchTable labels: #('again'))) beStatic; yourself.
 	jump := CGoto computed: (CIndex base: (CVarRef name: 'ops' type: type)
-		index: self constant type: type target).
+		index: (CConst value: 0 type: self word) type: type target).
 	body := self backedgeBody: jump.
 	body
 		add: (self assign: 'other' value: self constant);
@@ -118,4 +118,26 @@ testAddressedLocalCannotGetARegister
 	allocations := self allocate: #('addressed' 'tmp') in: body registers: #('%rbx').
 	self deny: (allocations includesKey: 'addressed').
 	self assert: (allocations at: 'tmp') equals: '%rbx'
+!
+testForStepInterferesWithNextIteration
+	| loop step body allocations |
+	step := CBinary operator: '=' left: (self var: 'scratch') right: self constant type: self word.
+	loop := CBlock new
+		add: (CExprStatement expression: (self var: 'kept'));
+		add: (CIf condition: (self var: 'flag') then: (CBlock with: CBreak new) else: nil);
+		yourself.
+	body := CBlock new
+		add: (self assign: 'kept' value: self constant);
+		add: (CFor init: self constant condition: (self var: 'flag') step: step body: loop);
+		yourself.
+	allocations := self allocate: #('kept' 'scratch') in: body registers: #('%rbx').
+	self assert: (allocations includesKey: 'kept').
+	self deny: (allocations includesKey: 'scratch')
+!
+testAtomicLocalCannotGetARegister
+	| body type allocations |
+	type := CTypeRegistry default at: 'atomic_int'.
+	body := CBlock with: (CExprStatement expression: (CVarRef name: 'flag' type: type)).
+	allocations := self allocate: #('flag') in: body registers: #('%rbx').
+	self assert: allocations isEmpty
 ! !

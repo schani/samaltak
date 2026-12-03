@@ -170,18 +170,23 @@ indexOf: aVar
 	^indices at: aVar name ifAbsent: [nil]
 !
 variable: aVar definition: isDefinition
-	| i readPoints |
+	| i type readPoints |
 	i := self indexOf: aVar.
 	i ifNil: [^self].
+	type := aVar type.
+	[type isKindOf: CTypedefType] whileTrue: [type := type base].
+	(#('atomic_int' 'atomic_bool') includes: type name) ifTrue: [
+		excluded at: i put: true.
+		^self].
 	self point: (isDefinition ifTrue: [i negated] ifFalse: [i]).
 	(starts at: i) ifNil: [starts at: i put: current].
 	ends at: i put: current.
 	isDefinition
 		ifTrue: [effects := effects + 1]
 		ifFalse: [
-		readPoints := uses at: i.
-		readPoints ifNil: [uses at: i put: (readPoints := OrderedCollection new)].
-		readPoints add: current]
+			readPoints := uses at: i.
+			readPoints ifNil: [uses at: i put: (readPoints := OrderedCollection new)].
+			readPoints add: current]
 ! !
 
 !LTNativeAllocation methodsFor: 'statements'!

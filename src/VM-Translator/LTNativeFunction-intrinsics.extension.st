@@ -34,7 +34,10 @@ emitIntrinsic: aCCall
 			self emit: 'sqrtsd %xmm0, %xmm0'.
 			self emit: 'movq %xmm0, %rax'].
 		^true].
-	name = 'lt_double_from_bits' ifTrue: [self expression: args first. ^true].
+	name = 'lt_double_from_bits' ifTrue: [
+		self expression: args first.
+		self convertExpressionFrom: args first type to: (CTypeRegistry default at: 'uint64_t').
+		^true].
 	name = 'lt_mul64' ifTrue: [self intrinsicMul64: args. ^true].
 	name = 'lt_div128' ifTrue: [self intrinsicDiv128: args. ^true].
 	(name = 'CPU_COUNT' and: [(module libraryForFunction: name) == LinuxJit]) ifTrue: [
@@ -87,11 +90,11 @@ intrinsicAtomic: name arguments: args
 	| type order value |
 	type := args first type target.
 	(#('atomic_int' 'atomic_bool') includes: type name) ifFalse: [
-		^self error: 'unsupported native atomic type ' , type name].
+		^TranslationError signal: 'native x86-64: unsupported atomic type ' , type name].
 	name = 'atomic_exchange' ifFalse: [
 		order := args last.
 		((order isKindOf: CRaw) and: [order text = 'memory_order_relaxed']) ifFalse: [
-			^self error: 'unsupported native atomic memory order']].
+			^TranslationError signal: 'native x86-64: unsupported atomic memory order']].
 	self expression: args first.
 	"Aligned loads and stores are already atomic on x86-64, and xchg with memory is implicitly locked."
 	name = 'atomic_load_explicit' ifTrue: [^self loadType: type from: '(%rax)'].

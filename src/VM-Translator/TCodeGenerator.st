@@ -1482,6 +1482,12 @@ setFunction: aTFunction locals: aCollection body: aCBlock
 function
 	^function
 !
+locals
+	^locals
+!
+body
+	^body
+!
 declaration
 	"The prototype, with _Noreturn for <noreturn> functions."
 	(function hasPragma: #noreturn) ifTrue: [^'_Noreturn ' , self prototype].

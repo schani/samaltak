@@ -67,4 +67,29 @@ if ! grep -Fq 'unknown layout of extern struct' "$tmp/layout.log"; then
     exit 1
 fi
 
-echo "lowtalk_native_abi: sample and ABI output match simulation; external layout rejected"
+externs=$PWD/tests/vm/lowtalk_native_externs.st
+compile --load "$externs" -o "$tmp/externs.o" LowtalkNativeExternProbe
+cat >"$tmp/externs.c" <<'EOF'
+int CPU_COUNT(int value) { return value * 2; }
+int samaltak_cycles(void) { return 14; }
+extern int native_extern_probe(void);
+int main(void) { return native_extern_probe() != 42; }
+EOF
+cc -o "$tmp/externs" "$tmp/externs.c" "$tmp/externs.o"
+"$tmp/externs"
+
+cat >"$tmp/forged.st" <<'EOF'
+!LinuxJit methodsFor: 'functions'!
+cpuCount: set
+	<c: 'int CPU_COUNT(cpu_set_t *set)'>
+	self primitiveFailed
+! !
+EOF
+if compile --load "$externs" --load "$tmp/forged.st" \
+    -o "$tmp/forged.o" LowtalkNativeForgedIntrinsic >"$tmp/forged.log" 2>&1; then
+    echo "lowtalk_native_abi: accepted a forged intrinsic prototype" >&2
+    exit 1
+fi
+grep -F 'invalid native intrinsic prototype for CPU_COUNT' "$tmp/forged.log"
+
+echo "lowtalk_native_abi: simulation parity, extern provenance, and ABI rejection passed"

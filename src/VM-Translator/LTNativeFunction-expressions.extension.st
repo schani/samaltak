@@ -193,10 +193,23 @@ memoryOperandOf: aNode
 			self expression: base.
 			^self displacedMemoryOperand: (self signedBits: offset * scale width: 64)].
 		(#(1 2 4 8) includes: scale) ifTrue: [
+			direct := self scaledVariableAddress: base index: index scale: scale.
+			direct notNil ifTrue: [^direct].
 			self operandsLeft: base right: index.
 			^'(%rax,%rcx,' , scale printString , ')']].
 	self address: aNode.
 	^'(%rax)'
+!
+scaledVariableAddress: base index: index scale: scale
+	"Materialize at most one non-register operand, preserving the index's extension."
+	| baseRegister indexRegister |
+	(base class == CVarRef and: [index class == CVarRef]) ifFalse: [^nil].
+	baseRegister := self registerOfVariable: base.
+	indexRegister := self registerOfVariable: index.
+	(baseRegister isNil and: [indexRegister isNil]) ifTrue: [^nil].
+	baseRegister ifNil: [self readVariable: base. baseRegister := '%rax'].
+	indexRegister ifNil: [self readVariable: index. indexRegister := '%rax'].
+	^'(' , baseRegister , ',' , indexRegister , ',' , scale printString , ')'
 !
 registerMemoryOperandOf: aNode
 	"Select an address that needs no instructions and uses only allocated registers."
@@ -215,14 +228,30 @@ registerMemoryOperandOf: aNode
 			ifTrue: [offset printString , '(' , base , ')']
 			ifFalse: [nil]].
 	((aNode isKindOf: CUnary) and: [aNode operator = '*']) ifTrue: [
-		base := self expressionRegister: aNode operand width: 8.
-		^base ifNotNil: ['(' , base , ')']].
+		^self registerDereferenceOperand: aNode operand].
 	((aNode isKindOf: CMember) and: [aNode isArrow]) ifTrue: [
 		base := self expressionRegister: aNode base width: 8.
 		base isNil ifTrue: [^nil].
 		offset := LTNativeLinuxABI offsetOf: aNode field in: (self memberStructType: aNode).
 		(offset between: 0 and: 16r7FFFFFFF) ifTrue: [^offset printString , '(' , base , ')']].
 	^nil
+!
+registerDereferenceOperand: pointer
+	| base offset |
+	base := self expressionRegister: pointer width: 8.
+	base notNil ifTrue: [^'(' , base , ')'].
+	((pointer isKindOf: CBinary) and: [
+		(#('+' '-') includes: pointer operator) and: [pointer left type isPointerLike]]) ifFalse: [^nil].
+	base := self expressionRegister: pointer left width: 8.
+	base isNil ifTrue: [^nil].
+	offset := self scalarConstant: pointer right.
+	offset isNil ifTrue: [^nil].
+	offset := offset * (self pointerScale: pointer left type).
+	pointer operator = '-' ifTrue: [offset := offset negated].
+	offset := self signedBits: offset width: 64.
+	^(offset between: -16r80000000 and: 16r7FFFFFFF)
+		ifTrue: [offset printString , '(' , base , ')']
+		ifFalse: [nil]
 !
 displacedMemoryOperand: offset
 	offset = 0 ifTrue: [^'(%rax)'].
@@ -241,14 +270,21 @@ pointerScale: aType
 	^LTNativeLinuxABI sizeOf: aType target
 !
 offsetPointer: base by: index subtract: subtract
-	| scale offset |
+	| scale offset operand |
 	scale := self pointerScale: base type.
 	offset := self scalarConstant: index.
 	offset notNil ifTrue: [
-		self expression: base.
 		offset := offset * scale.
 		subtract ifTrue: [offset := offset negated].
-		^self addAddressOffset: (self signedBits: offset width: 64)].
+		offset := self signedBits: offset width: 64.
+		(base class == CVarRef and: [offset ~= 0 and: [offset between: -16r80000000 and: 16r7FFFFFFF]]) ifTrue: [
+			operand := self registerOfVariable: base.
+			operand notNil ifTrue: [^self emit: 'leaq ' , offset printString , '(' , operand , '), %rax']].
+		self expression: base.
+		^self addAddressOffset: offset].
+	(subtract not and: [#(1 2 4 8) includes: scale]) ifTrue: [
+		operand := self scaledVariableAddress: base index: index scale: scale.
+		operand notNil ifTrue: [^self emit: 'leaq ' , operand , ', %rax']].
 	self operandsLeft: base right: index.
 	^self scalePointerIndex: scale subtract: subtract register: '%rcx'
 !
@@ -475,6 +511,7 @@ divideExpression: aNode type: type
 !LTNativeFunction methodsFor: 'expression assignments'!
 effectExpression: aNode
 	(aNode isKindOf: CBinary) ifTrue: [
+		(#('=' '+=' '-=') includes: aNode operator) ifTrue: [self rejectDirectAtomicStoreTo: aNode left type].
 		(self tryUpdateRegister: aNode) ifTrue: [^self].
 		(self tryMoveToRegister: aNode) ifTrue: [^self]].
 	^self expression: aNode
@@ -485,10 +522,12 @@ tryMoveToRegister: aNode
 	left := aNode left.
 	left isVariable ifFalse: [^false].
 	(left type isInteger or: [left type isPointer]) ifFalse: [^false].
-	left type size = 8 ifFalse: [^false].
 	dest := self registerOfVariable: left.
 	dest isNil ifTrue: [^false].
 	right := aNode right.
+	left type size = 8 ifFalse: [
+		"Both homes already contain the same normalized value."
+		^right isVariable and: [left type = right type and: [dest = (self registerOfVariable: right)]]].
 	(right type isInteger or: [right type isPointer]) ifFalse: [^false].
 	value := self scalarConstant: right.
 	value notNil ifTrue: [self moveExpressionConstant: value into: dest. ^true].
@@ -535,6 +574,7 @@ assignmentExpression: aNode
 	left := aNode left.
 	right := aNode right.
 	type := left type.
+	self rejectDirectAtomicStoreTo: type.
 	type isStruct ifTrue: [^self aggregateAssignment: aNode].
 	(self isNativeVector: type) ifTrue: [
 		aNode operator = '=' ifFalse: [^self unsupportedExpression: aNode].
@@ -583,6 +623,10 @@ assignmentExpression: aNode
 	self compoundExpression: aNode.
 	self popInto: '%rcx'.
 	^self storeType: storage to: '(%rcx)'
+!
+rejectDirectAtomicStoreTo: aCType
+	((self valueType: aCType) name beginsWith: 'atomic_') ifTrue: [
+		^TranslationError signal: 'native x86-64: direct atomic assignment requires an explicit atomic intrinsic']
 !
 compoundExpression: aNode
 	"Compute and convert the update with the old value already in %rax."
@@ -670,7 +714,9 @@ expressionBoolean: aNode
 !
 compareExpression: aNode
 	"Set flags for the comparison and answer the x86 condition code."
-	| type operand op left leftReg value destination |
+	| type operand op left leftReg value destination narrow |
+	narrow := self narrowMemoryComparison: aNode.
+	narrow notNil ifTrue: [^narrow].
 	left := aNode left.
 	op := aNode operator.
 	type := (left type isPointerLike or: [aNode right type isPointerLike])
@@ -694,12 +740,48 @@ compareExpression: aNode
 	operand = '$0'
 		ifTrue: [self emit: 'test' , (self integerSuffix: type) , ' ' , destination , ', ' , destination]
 		ifFalse: [self emit: 'cmp' , (self integerSuffix: type) , ' ' , operand , ', ' , destination].
+	^self expressionConditionFor: op signed: type isSigned reversed: false
+!
+narrowMemoryComparison: aNode
+	"Equal narrow representations preserve the ordering of C's integer promotions."
+	| left right type memory swap destination value |
+	left := aNode left.
+	right := aNode right.
+	type := left type.
+	(type isInteger and: [right type isInteger and: [
+		(#(1 2) includes: type size) and: [type sameAs: right type]]]) ifFalse: [^nil].
+	((self isIndirectScalar: left) and: [self isIndirectScalar: right]) ifFalse: [^nil].
+	((type sameAs: (self storageTypeOfExpression: left)) and: [
+		type sameAs: (self storageTypeOfExpression: right)]) ifFalse: [^nil].
+	swap := false.
+	memory := self registerMemoryOperandOf: right.
+	memory isNil ifTrue: [
+		memory := self registerMemoryOperandOf: left.
+		memory notNil ifTrue: [swap := true]].
+	value := swap ifTrue: [right] ifFalse: [left].
+	self expression: value.
+	destination := '%rax'.
+	memory isNil ifTrue: [
+		self pushRax.
+		memory := self memoryOperandOf: right.
+		destination := '%r10'.
+		self popInto: destination].
+	self emit: 'cmp' , (self suffixForBytes: type size) , ' ' , memory , ', ' ,
+		(self register: destination bytes: type size).
+	^self expressionConditionFor: aNode operator signed: type isSigned reversed: swap
+!
+isIndirectScalar: aNode
+	^aNode isPure and: [
+		(aNode isKindOf: CIndex) or: [(aNode isKindOf: CMember) or: [
+			(aNode isKindOf: CUnary) and: [aNode operator = '*']]]]
+!
+expressionConditionFor: op signed: signed reversed: reverse
 	op = '==' ifTrue: [^'e'].
 	op = '!!=' ifTrue: [^'ne'].
-	op = '<' ifTrue: [^type isSigned ifTrue: ['l'] ifFalse: ['b']].
-	op = '<=' ifTrue: [^type isSigned ifTrue: ['le'] ifFalse: ['be']].
-	op = '>' ifTrue: [^type isSigned ifTrue: ['g'] ifFalse: ['a']].
-	^type isSigned ifTrue: ['ge'] ifFalse: ['ae']
+	^(#(('<' 'l' 'b' 'g' 'a') ('<=' 'le' 'be' 'ge' 'ae')
+		('>' 'g' 'a' 'l' 'b') ('>=' 'ge' 'ae' 'le' 'be'))
+		detect: [:row | row first = op])
+			at: (reverse ifTrue: [signed ifTrue: [4] ifFalse: [5]] ifFalse: [signed ifTrue: [2] ifFalse: [3]])
 !
 setExpressionCondition: condition
 	self emit: 'set' , condition , ' %al'.

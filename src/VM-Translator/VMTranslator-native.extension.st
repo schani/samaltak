@@ -15,7 +15,7 @@ nativeModuleForModules: aCollection
 	(selected isEmpty or: [selected size ~= aCollection size]) ifTrue: [
 		^self error: 'native assembly requires distinct module classes'].
 	selected do: [:c |
-		(moduleClasses identityIncludes: c) ifFalse: [self error: 'not a module in this translation: ' , c name].
+		(moduleClasses identityIncludes: c) ifFalse: [self error: 'not a module in this translation: ' , c printString].
 		((c targetOS notNil and: [c targetOS ~= #linux]) or: [c targetArch notNil and: [c targetArch ~= #x86_64]]) ifTrue: [
 			self error: c name , ': native assembly targets x86-64 Linux only']].
 	native := self class modules: moduleClasses header: headerName.
@@ -24,13 +24,4 @@ nativeModuleForModules: aCollection
 	cFunctions := native prepareTypedFunctions.
 	^LTNativeModule new
 		setFunctions: cFunctions modules: native translatedModules selected: selected translator: native
-!
-noteReferencedExtern: aTExtern
-	referencedExterns ifNotNil: [referencedExterns add: aTExtern]
-!
-referencedExterns
-	^referencedExterns
-!
-approvedFFIRows
-	^approvedFFI
 ! !

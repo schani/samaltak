@@ -120,6 +120,15 @@ externFor: aSelector library: aLibraryClass
 	^externs at: aLibraryClass name , '>>' , aSelector ifAbsent: [
 		externs at: aLibraryClass name , '>>' , aSelector put: (TExtern library: aLibraryClass selector: aSelector translator: self)]
 !
+noteReferencedExtern: aTExtern
+	referencedExterns ifNotNil: [referencedExterns add: aTExtern]
+!
+referencedExterns
+	^referencedExterns
+!
+approvedFFIRows
+	^approvedFFI
+!
 constantNamed: aString in: aClass ifAbsent: aBlock
 	"A class variable of aClass or a superclass."
 	| sym |
