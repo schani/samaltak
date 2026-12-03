@@ -108,6 +108,7 @@ whileStatement: aNode
 	self loop: aNode body condition: aNode condition step: nil
 !
 forStatement: aNode
+	(self tryConstantArrayFill: aNode) ifTrue: [^self].
 	self effectExpression: aNode init.
 	self loop: aNode body condition: aNode condition step: aNode step
 !
