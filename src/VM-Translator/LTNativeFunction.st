@@ -178,11 +178,8 @@ scan: aNode weight: weight
 	(aNode isKindOf: CCall) ifTrue: [
 		| callee |
 		callee := aNode function.
-		callee isString
-			ifTrue: [
-				((module signatureFor: callee) notNil and: [(module libraryForFunction: callee) ~~ Sse2])
-					ifTrue: [hasCalls := true]]
-			ifFalse: [hasCalls := true. self scan: callee weight: weight].
+		(self mayCall: callee) ifTrue: [hasCalls := true].
+		callee isString ifFalse: [self scan: callee weight: weight].
 		^self scanAll: aNode arguments weight: weight].
 	(aNode isKindOf: CFor) ifTrue: [
 		self scan: aNode init weight: weight.
@@ -208,6 +205,13 @@ scan: aNode weight: weight
 !
 scanAll: aCollection weight: weight
 	aCollection do: [:a | self scan: a weight: weight]
+!
+mayCall: callee
+	| library |
+	callee isString ifFalse: [^true].
+	library := module libraryForFunction: callee.
+	(callee = 'CPU_COUNT' and: [library == LinuxJit]) ifTrue: [^true].
+	^(module signatureFor: callee) notNil and: [library ~~ Sse2]
 !
 loadParameters
 	"Save displaced register arguments before overwriting incoming registers."
@@ -478,6 +482,7 @@ call: aCCall
 		^self error: ((module isGlobal: callee)
 			ifTrue: ['cannot call native data symbol ' , callee]
 			ifFalse: ['undeclared native function ' , callee])].
+	hasCalls ifFalse: [self error: 'native call not accounted for in frame allocation'].
 	self checkABI: signature.
 	self checkReturnType: aCCall type.
 	argumentTypes := self callArgumentTypes: args signature: signature.

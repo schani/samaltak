@@ -50,6 +50,9 @@ jobs:
       - name: Run headless ${{ matrix.targets }}
         if: ${{ matrix.targets == 'test-native-lowtalk' || matrix.targets == 'test-ffi-headless test-ffi-gpu-paged' || matrix.targets == 'test-ffi-no-platform' }}
         run: make ${{ matrix.targets }}
+      - name: Test native headless VM
+        if: ${{ matrix.targets == 'test-native-lowtalk' }}
+        run: make test-native-headless
       - name: Run ${{ matrix.targets }} with software Vulkan
         if: ${{ matrix.targets != 'test-native-lowtalk' && matrix.targets != 'test-ffi-headless test-ffi-gpu-paged' && matrix.targets != 'test-ffi-no-platform' }}
         env:

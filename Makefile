@@ -47,6 +47,15 @@ native-lowtalk:
 	tools/native-lowtalk.py --vm "$(VM)" --image "$(OUT)/samaltak.image" --assembler "$(AS)" \
 		-o "$(NATIVE_LOWTALK_OBJECT)" $(NATIVE_LOWTALK_MODULES)
 
+# Reuse the bootstrap VM and development image from make image.
+NATIVE_HEADLESS_VM ?= $(OUT)/samaltak-native
+native-headless-vm:
+	@mkdir -p "$(dir $(NATIVE_HEADLESS_VM))"
+	tools/build-native-vm.py --vm "$(VM)" --image "$(OUT)/samaltak.image" -o "$(NATIVE_HEADLESS_VM)"
+
+test-native-headless: native-headless-vm
+	tests/vm/native_headless_smoke.sh "$(NATIVE_HEADLESS_VM)" "$(OUT)/samaltak.image"
+
 test-native-lowtalk: fresh-image
 	CC="$(CC)" python3 tests/vm/native_lowtalk_test.py "$(OUT)/samaltak.image" "$(VM)"
 	tests/vm/lowtalk_native_abi_test.sh "$(OUT)/samaltak.image" "$(VM)"
@@ -83,7 +92,7 @@ test-jit-cache: image
 # Everything, in stages (CI runs them as separate jobs); any failure, skipped test or headless-only VM fails it. The UI
 # scripts use a hidden window.
 test: test-core
-	@if [ "$$(uname -sm)" = 'Linux x86_64' ]; then $(MAKE) test-native-lowtalk; fi
+	@if [ "$$(uname -sm)" = 'Linux x86_64' ]; then $(MAKE) test-native-lowtalk test-native-headless; fi
 	$(MAKE) test-ffi-headless
 	$(MAKE) test-ffi-no-platform
 	$(MAKE) test-jit
@@ -362,7 +371,7 @@ clean:
 	$(MAKE) -C vm clean
 	rm -rf build vm/build/ffi-test-exports vm/build/ffi-no-platform
 
-.PHONY: native-lowtalk test-native-lowtalk bench-native-lowtalk
+.PHONY: native-lowtalk test-native-lowtalk bench-native-lowtalk native-headless-vm test-native-headless
 .PHONY: all vm seed image fresh-image run translate uefi uefi-run uefi-boot uefi-ui uefi-control test-uefi test-uefi-nic test-vm test-jit test-jit-none test-jit-baseline test-jit-opt test-jit-deopt test-jit-cache test-core test-tools test video mindblown-video jit-video clean
 
 .PHONY: test-ffi-bigint-owned test-ffi-gpu-paged test-ffi-headless test-ffi-no-platform test-ffi-display
