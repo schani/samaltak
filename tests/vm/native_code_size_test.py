@@ -62,17 +62,19 @@ class NativeCodeSizeTest(unittest.TestCase):
 
     def test_sections_boundary_and_unmodified_inputs(self):
         reference = self.assemble("C")
-        boundary = self.assemble("native 'quoted' ; gate", extra=5, notes=400)
-        oversized = self.assemble("over", extra=6)
+        undersized = self.assemble("under-limit", extra=19)
+        boundary = self.assemble("native 'quoted' ; gate", extra=20, notes=400)
+        oversized = self.assemble("over", extra=21)
         original = tuple(path.read_bytes() for path in (reference, boundary))
-        result = self.invoke("--object", reference, boundary)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("GCC 100 B, native 105 B (+5.00%; PASS", result.stdout)
-        self.assertIn("# .text: GCC 40 B, native 40 B; stripped file:", result.stdout)
+        for obj, extra, status, verdict in ((undersized, 19, 0, "PASS"), (boundary, 20, 0, "PASS"),
+                                            (oversized, 21, 1, "FAIL")):
+            with self.subTest(extra=extra):
+                result = self.invoke("--object", reference, obj)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertIn(f"GCC 100 B, native {100 + extra} B (+{extra}.00%; {verdict}, limit +20%)",
+                              result.stdout)
+                self.assertIn("# .text: GCC 40 B, native 40 B; stripped file:", result.stdout)
         self.assertEqual(tuple(path.read_bytes() for path in (reference, boundary)), original)
-        result = self.invoke("--object", reference, oversized)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("native 106 B (+6.00%; FAIL", result.stdout)
         self.assertEqual(self.invoke("--report-only", "--object", reference, oversized).returncode, 0)
 
     def test_bad_inputs_fail_closed(self):
@@ -127,8 +129,11 @@ class NativeCodeSizeTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("# executable code size:", result.stdout)
         self.assertTrue(all(line.startswith("# ") for line in result.stdout.splitlines()))
-        oversized = self.link(self.assemble("oversized", extra=6))
-        self.assertEqual(self.invoke("--size-only", executable, oversized, script=HEADLESS).returncode, 1)
+        for extra, status in ((19, 0), (20, 0), (21, 1)):
+            with self.subTest(extra=extra):
+                candidate = self.link(self.assemble(f"extra{extra}", extra=extra))
+                result = self.invoke("--size-only", executable, candidate, script=HEADLESS)
+                self.assertEqual(result.returncode, status, result.stderr)
         bad_entry = self.work / "bad-entry"
         contents = bytearray(pie.read_bytes())
         struct.pack_into("<Q", contents, 24, 1)
@@ -142,8 +147,8 @@ class NativeCodeSizeTest(unittest.TestCase):
 
     def test_check_runs_both_gates_and_keeps_timing_csv(self):
         reference = self.link(self.assemble("C"))
-        equal = self.link(self.assemble("same-size"))
-        oversized = self.link(self.assemble("oversized", extra=6))
+        boundary = self.link(self.assemble("boundary", extra=20))
+        oversized = self.link(self.assemble("oversized", extra=21))
         cpu = min(os.sched_getaffinity(0))
         run_subprocess = subprocess.run
 
@@ -153,13 +158,15 @@ class NativeCodeSizeTest(unittest.TestCase):
             print(result.stderr, end="", file=sys.stderr)
             return result
 
-        for candidate, slow, check in (
-            (equal, False, True), (equal, True, True), (oversized, False, True),
-            (oversized, True, True), (oversized, True, False),
+        for candidate, native_time, check in (
+            (boundary, 104, True), (boundary, 105, True), (boundary, 106, True),
+            (oversized, 104, True), (oversized, 106, True), (oversized, 106, False),
         ):
-            with self.subTest(candidate=candidate.name, slow=slow, check=check):
+            with self.subTest(candidate=candidate.name, native_time=native_time, check=check):
+                slow = native_time > 105
+
                 def fake_run(vm, *_):
-                    time = 110 if slow and vm == candidate else 100
+                    time = native_time if vm == candidate else 100
                     return {phase: (time, 1, 8, 0, 0) for phase in runner.PHASES}, time
 
                 out, err = io.StringIO(), io.StringIO()

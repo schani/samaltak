@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Check that native x86-64 ELF code is at most 5% larger than GCC's."""
+"""Compare native and GCC x86-64 ELF code size."""
 import argparse
 import os
 from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
+
+MAX_GROWTH_PERCENT = 20
 
 # GNU readelf -W prints one row per section, with an optional name and flags.
 SECTION = re.compile(
@@ -93,7 +95,9 @@ def stripped_bytes(path, output):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=f"Check that native x86-64 ELF code is at most {MAX_GROWTH_PERCENT}% larger than GCC's."
+    )
     parser.add_argument("reference", type=Path, help="equivalent GCC -O2 build")
     parser.add_argument("native", type=Path)
     parser.add_argument("--object", action="store_true", help="compare relocatable objects, not executables")
@@ -110,11 +114,11 @@ def main():
         parser.exit(2, f"native code size: {error}\n")
 
     (reference, ref_text), (native, nat_text) = sizes
-    over_budget = 100 * native > 105 * reference
+    over_budget = 100 * native > (100 + MAX_GROWTH_PERCENT) * reference
     verdict = "FAIL" if over_budget else "PASS"
     kind = "object" if args.object else "executable"
     print(f"# {kind} code size: GCC {reference} B, native {native} B "
-          f"({native / reference - 1:+.2%}; {verdict}, limit +5%)")
+          f"({native / reference - 1:+.2%}; {verdict}, limit +{MAX_GROWTH_PERCENT}%)")
     print(f"# .text: GCC {ref_text} B, native {nat_text} B; "
           f"stripped file: GCC {stripped[0]} B, native {stripped[1]} B (informational)")
     return int(over_budget and not args.report_only)

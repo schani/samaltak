@@ -101,8 +101,9 @@ def main():
     parser.add_argument("--mode", choices=MODES, action="append", help="repeat to select modes (default: all)")
     gate = parser.add_mutually_exclusive_group()
     gate.add_argument("--check", action="store_true",
-                      help="fail if native executable code or any phase CPU-time median exceeds GCC's by >5%%")
-    gate.add_argument("--size-only", action="store_true", help="check executable code size without timings")
+                      help="fail on >5%% phase CPU-time slowdown or >20%% executable code growth vs GCC")
+    gate.add_argument("--size-only", action="store_true",
+                      help="enforce the +20%% executable code-size limit without timings")
     args = parser.parse_args()
     if not args.size_only and (args.image is None or args.cpu is None):
         parser.error("timings require IMAGE and --cpu")

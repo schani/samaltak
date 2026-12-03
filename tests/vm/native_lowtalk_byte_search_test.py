@@ -192,8 +192,10 @@ def main():
     parser.add_argument("vm", type=Path)
     parser.add_argument("--bench", action="store_true", help="report paired process CPU medians")
     gate = parser.add_mutually_exclusive_group()
-    gate.add_argument("--check", action="store_true", help="fail on >5%% native slowdown or code growth")
-    gate.add_argument("--size-only", action="store_true", help="check module object code size without timings")
+    gate.add_argument("--check", action="store_true",
+                      help="fail on >5%% native CPU-time slowdown or >20%% object code growth vs GCC")
+    gate.add_argument("--size-only", action="store_true",
+                      help="enforce the +20%% object code-size limit without timings")
     parser.add_argument("--runs", type=int, default=11)
     parser.add_argument("--cpu", type=int, help="benchmark CPU (default: first allowed)")
     parser.add_argument("--build-dir", type=Path, help="keep generated files in its byte-search subdirectory")
