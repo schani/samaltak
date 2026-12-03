@@ -67,3 +67,86 @@ emit: transfer locals: locals function: function translator: translator
 		setFunctions: {typed} modules: translator translatedModules
 		selected: (IdentitySet with: LTNativeDispatchFixture) translator: translator) assembly
 ! !
+
+VMModule subclass: #LTNativeVolatileFixture
+	instanceVariableNames: ''
+	classVariableNames: ''
+	package: 'Tests-VM'!
+
+!LTNativeVolatileFixture methodsFor: 'probe'!
+volatileLocalProbe
+	<export>
+	<var: #x type: 'volatile int32_t'>
+	<returns: 'int32_t'>
+	| x |
+	x := 1.
+	^x
+! !
+
+!LTNativeControlTest methodsFor: 'tests'!
+testVolatileRejectedOnlyInNative
+	| translator c before error |
+	translator := VMTranslator modules: {LTNativeVolatileFixture} header: 'probe'.
+	translator setArch: #x86_64.
+	before := CTypeRegistry default.
+	c := translator translate.
+	error := [translator nativeAssembly. 'accepted'] on: TranslationError do: [:e | e messageText].
+	self assert: (error includesSubstring: 'unsupported volatile qualifier in volatile int32_t').
+	self assert: CTypeRegistry default == before.
+	self assert: translator translate equals: c
+!
+testVolatileInDeclarators
+	| registry |
+	registry := LTNativeTypeRegistry new initializeFromImage.
+	#('int * volatile' 'void (*)(const int volatile *)' 'void (* volatile)(void)') do: [:type |
+		self should: [registry parse: type] raise: TranslationError].
+	self should: [registry parsePrototype: 'void consume(volatile int *p)'] raise: TranslationError.
+	self assert: (registry parse: 'void (*)(const int *)') name
+		equals: (CTypeRegistry default parse: 'void (*)(const int *)') name
+! !
+
+CLibrary subclass: #LTNativeVolatileLibrary
+	instanceVariableNames: ''
+	classVariableNames: ''
+	package: 'Tests-VM'!
+
+!LTNativeVolatileLibrary methodsFor: 'externs'!
+probe: cell
+	<c: 'int lt_volatile_extern(volatile int *cell)'>
+! !
+
+VMModule subclass: #LTNativeVolatileExternFixture
+	instanceVariableNames: 'library'
+	classVariableNames: ''
+	package: 'Tests-VM'!
+
+!LTNativeVolatileExternFixture class methodsFor: 'declaring'!
+declarations
+	^#((library LTNativeVolatileLibrary))
+! !
+
+!LTNativeVolatileExternFixture methodsFor: 'probe'!
+externProbe: cell
+	<export>
+	<var: #cell type: 'int *'>
+	<returns: 'int'>
+	^library probe: cell
+! !
+
+!LTNativeControlTest methodsFor: 'tests'!
+testVolatileExternRejectedOnlyWhenReferenced
+	| translator message |
+	translator := VMTranslator modules: {LTNativeDispatchFixture} header: 'probe'.
+	self assert: (translator nativeAssembly includesSubstring: 'lt_dispatch_probe:').
+	translator := VMTranslator modules: {LTNativeVolatileExternFixture} header: 'probe'.
+	message := [translator nativeAssembly. 'accepted'] on: TranslationError do: [:e | e messageText].
+	self assert: (message includesSubstring: 'unsupported volatile qualifier in int lt_volatile_extern')
+!
+testVolatileTypedefRejectedDuringRegistryInitialization
+	| translator |
+	LTNativeVolatileFixture class compile: 'typedefs ^#((lt_volatile_alias ''int * volatile''))' classified: 'declaring'.
+	[translator := VMTranslator modules: {LTNativeVolatileFixture} header: 'probe'.
+	self assert: (translator registry parse: 'lt_volatile_alias') isPointer.
+	self should: [translator nativeAssembly] raise: TranslationError]
+		ensure: [LTNativeVolatileFixture class removeSelector: #typedefs. CTypeRegistry reset]
+! !

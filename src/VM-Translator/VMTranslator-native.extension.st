@@ -18,10 +18,17 @@ nativeModuleForModules: aCollection
 		(moduleClasses identityIncludes: c) ifFalse: [self error: 'not a module in this translation: ' , c printString].
 		((c targetOS notNil and: [c targetOS ~= #linux]) or: [c targetArch notNil and: [c targetArch ~= #x86_64]]) ifTrue: [
 			self error: c name , ': native assembly targets x86-64 Linux only']].
-	native := self class modules: moduleClasses header: headerName.
+	native := self class new
+		setModules: moduleClasses header: headerName registryFrom: [LTNativeTypeRegistry new initializeFromImage];
+		reserveExternNamesFrom: (externNameSource ifNil: [self]);
+		yourself.
 	os notNil ifTrue: [native setOS: os].
 	native setArch: #x86_64.
 	cFunctions := native prepareTypedFunctions.
 	^LTNativeModule new
 		setFunctions: cFunctions modules: native translatedModules selected: selected translator: native
+!
+reserveExternNamesFrom: aTranslator
+	"Reserve unused extern names too, without using their types in native code."
+	externNameSource := aTranslator
 ! !

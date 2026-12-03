@@ -1,5 +1,5 @@
 Object subclass: #VMTranslator
-	instanceVariableNames: 'registry moduleClasses modules externs functions errors headerName queue queued arch os calledLibraries usedStructs approvedFFI referencedExterns'
+	instanceVariableNames: 'registry moduleClasses modules externs functions errors headerName queue queued arch os calledLibraries usedStructs approvedFFI referencedExterns externNameSource'
 	classVariableNames: ''
 	package: 'VM-Translator'!
 
@@ -77,11 +77,13 @@ modulesFor: anOS
 
 !VMTranslator methodsFor: 'initialization'!
 setModules: aCollection header: aString
+	^self setModules: aCollection header: aString registryFrom: [CTypeRegistry reset. CTypeRegistry default]
+!
+setModules: aCollection header: aString registryFrom: aBlock
 	moduleClasses := aCollection asArray.
 	headerName := aString.
 	self initializeConstants.
-	CTypeRegistry reset.
-	registry := CTypeRegistry default.
+	registry := aBlock value.
 	modules := IdentityDictionary new.
 	externs := Dictionary new.
 	errors := OrderedCollection new
@@ -288,7 +290,7 @@ reservedCNames
 			| m |
 			m := lib compiledMethodAt: sel.
 			(m pragmas notNil and: [m pragmas anySatisfy: [:p | #(#c: #cVariable: #cMacro:) includes: p selector]]) ifTrue: [
-				names add: (self externFor: sel library: lib) cName]]].
+				names add: ((externNameSource ifNil: [self]) externFor: sel library: lib) cName]]].
 	modules do: [:m |
 		m globals do: [:g | g isModuleReference ifFalse: [names add: g cName]].
 		m functions do: [:f | names addAll: f localNames]].
