@@ -65,4 +65,19 @@ cvHotAbi: cb seed: seed steps: steps set: set bias: bias stride: stride extra: e
 		w := (w + x + extra) bitXor: v.
 		i := i + 1].
 	^((((x bitXor: y) bitXor: z) bitXor: u) bitXor: v) bitXor: w
+!
+cvShort: a b: b c: c d: d e: e f: f
+	<export>
+	<var: #a type: 'uint64_t'>
+	<var: #b type: 'uint64_t'>
+	<var: #c type: 'uint64_t'>
+	<var: #d type: 'uint64_t'>
+	<var: #e type: 'uint64_t'>
+	<var: #f type: 'uint64_t'>
+	<returns: 'uint64_t'>
+	| scratch |
+	scratch := (foreign smash: a asInt64) asUInt64.
+	^a + b + c + d + e + f + (a bitXor: c) + (b bitXor: d) + (e bitXor: f) +
+		(a * b) + (c * d) + (e * f) +
+		(scratch bitXor: (scratch bitShift: 3))
 ! !

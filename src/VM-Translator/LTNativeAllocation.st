@@ -31,9 +31,6 @@ allocate: names body: body parameters: parameters incoming: incoming registers: 
 	self point: 0.
 	self statement: body.
 	self resolveJumps.
-	unknown
-		ifTrue: [1 to: names size do: [:i | starts at: i put: 1. ends at: i put: events size]]
-		ifFalse: [self extendIntervals].
 	"Parameter loads are simultaneous definitions at entry. An eligible ABI register
 	 stays pinned to its incoming parameter if that parameter gets a register."
 	parameters doWithIndex: [:n :p |
@@ -43,6 +40,9 @@ allocate: names body: body parameters: parameters incoming: incoming registers: 
 			starts at: i put: 1.
 			r := registers indexOf: (incoming at: p).
 			r > 0 ifTrue: [pins at: i put: r]]].
+	unknown
+		ifTrue: [1 to: names size do: [:i | starts at: i put: 1. ends at: i put: events size]]
+		ifFalse: [self extendIntervals].
 	order := (1 to: names size) select: [:i |
 		(excluded at: i) isNil and: [(ends at: i) notNil]].
 	order := order asArray sort: [:a :b |
@@ -78,9 +78,8 @@ slotFor: index in: active
 	^worst
 !
 promote: names body: body parameters: parameters incoming: incoming dispatchTables: tables registers: registers clobber: predicate
-	"Keep baseline homes. Admit hot spills only when their estimated accesses
-	 exceed the load and store at each point where the value crosses a call."
-	| candidates assignment occupants preserves cost |
+	"Keep established loop promotions ahead of spills that need no call saves."
+	| candidates assignment occupants preserves cost hot |
 	clobber := predicate.
 	callSites := IdentityDictionary new.
 	liveCalls := Array new: names size.
@@ -98,11 +97,16 @@ promote: names body: body parameters: parameters incoming: incoming dispatchTabl
 		calls ifNotNil: [
 			calls do: [:site | score := score - ((callSites at: site) * 2)]].
 		cost at: i put: score].
+	hot := (1 to: names size) collect: [:i | (loopReads at: i) >= 2 and: [(cost at: i) >= 32]].
 	candidates := ((1 to: names size) select: [:i |
-		(excluded at: i) isNil and: [(ends at: i) notNil and: [
-			(loopReads at: i) >= 2 and: [(cost at: i) >= 32]]]]) asArray.
-	candidates sort: [:a :b | (cost at: a) = (cost at: b) ifTrue: [a < b] ifFalse: [(cost at: a) > (cost at: b)]].
-	occupants := registers collect: [:r | OrderedCollection new].
+		(excluded at: i) isNil and: [(uses at: i) notNil and: [
+			(hot at: i) or: [(liveCalls at: i) isNil]]]]) asArray.
+	candidates sort: [:a :b |
+		(hot at: a) = (hot at: b)
+			ifTrue: [(cost at: a) = (cost at: b) ifTrue: [a < b] ifFalse: [(cost at: a) > (cost at: b)]]
+			ifFalse: [hot at: a]].
+	candidates isEmpty ifTrue: [^{assignment. preserves}].
+	occupants := registers collect: [:r | Array new: events size withAll: 0].
 	candidates do: [:i |
 		| preferred slot name |
 		name := names at: i.
@@ -114,7 +118,7 @@ promote: names body: body parameters: parameters incoming: incoming dispatchTabl
 		slot > 0 ifTrue: [
 			| register |
 			register := registers at: slot.
-			(occupants at: slot) add: i.
+			self reserve: i in: (occupants at: slot).
 			assignment at: name put: register.
 			(liveCalls at: i) ifNotNil: [:calls |
 				calls do: [:site | (preserves at: site ifAbsentPut: [Set new]) add: register]]]].
@@ -122,8 +126,23 @@ promote: names body: body parameters: parameters incoming: incoming dispatchTabl
 	^{assignment. preserves}
 !
 canFit: index in: occupants
-	^occupants noneSatisfy: [:i |
-		(ends at: i) >= (starts at: index) and: [(ends at: index) >= (starts at: i)]]
+	| point start |
+	"Fenwick tree: an interval conflicts iff the maximum end among starts
+	 no later than this interval''s end reaches its start. Both queries and insertions are logarithmic."
+	start := starts at: index.
+	point := ends at: index.
+	[point > 0] whileTrue: [
+		(occupants at: point) >= start ifTrue: [^false].
+		point := point - (point bitAnd: point negated)].
+	^true
+!
+reserve: index in: occupants
+	| point end |
+	point := starts at: index.
+	end := ends at: index.
+	[point <= occupants size] whileTrue: [
+		occupants at: point put: (end max: (occupants at: point)).
+		point := point + (point bitAnd: point negated)]
 !
 extendIntervals
 	| seen pending |
@@ -156,9 +175,13 @@ extendInterval: index from: reads seen: seen pending: pending
 				pred := predecessors at: point.
 				pred isInteger
 					ifTrue: [
-						pred > 0 ifTrue: [
-							budget := budget - 1.
-							pending add: pred]]
+						pred > 0
+							ifTrue: [
+								budget := budget - 1.
+								pending add: pred]
+							ifFalse: [
+								(clobber notNil and: [(starts at: index) ~= 1]) ifTrue: [
+									excluded at: index put: true]]]
 					ifFalse: [
 						budget := budget - pred size.
 						budget >= 0 ifTrue: [pending addAll: pred]].
@@ -305,7 +328,7 @@ branchThen: thenBlock else: elseBlock
 	self merge: first
 !
 loop: body condition: condition step: step
-	| top test oldBreaks oldFrequency |
+	| top test oldBreaks loopBreaks oldFrequency |
 	oldFrequency := frequency.
 	frequency := frequency * 4 min: 4096.
 	depth := depth + 1.
@@ -314,17 +337,18 @@ loop: body condition: condition step: step
 	self expression: condition.
 	test := current.
 	oldBreaks := breaks.
-	breaks := OrderedCollection new.
+	loopBreaks := OrderedCollection new.
+	breaks := loopBreaks.
 	self statement: body.
+	breaks := oldBreaks.
 	self expression: step.
 	self addPredecessor: current to: top.
 	current := condition isNil
 		ifTrue: [body endsControlFlow ifTrue: [current] ifFalse: [0]]
 		ifFalse: [test].
-	self mergeAll: breaks.
+	self mergeAll: loopBreaks.
 	depth := depth - 1.
-	frequency := oldFrequency.
-	breaks := oldBreaks
+	frequency := oldFrequency
 !
 switch: node
 	| fork oldBreaks |

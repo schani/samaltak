@@ -59,15 +59,18 @@ check_output abi
 
 caller_save=$PWD/tests/vm/lowtalk_native_caller_save
 compile --load "$caller_save.st" -S -o "$tmp/caller-save.s" LowtalkNativeCallerSaveProbe
-# Require a caller-save reload (after outgoing stack cleanup if present).
+# Require caller-save reloads and a volatile home for the short result.
 awk '
+    /^cv_short:/ { short = 1 }
+    /^[[:space:]]*\.size cv_short,/ { short = 0 }
     $1 == "call" { call = $2; next }
+    short && call == "cv_smash" && /movq %rax, %r(di|si|8|9)$/ { promoted = 1 }
     $1 == "addq" && $3 == "%rsp" { next }
     call && /movq -[0-9]+\(%rbp\), %r(di|si|8|9)$/ { restored[call] = 1; next }
     { call = "" }
     END { exit !(restored["cv_smash"] && restored["cv_four"] && restored["*%r11"] &&
-                 restored["cv_mixed"] && restored["__sched_cpucount"]) }
-' "$tmp/caller-save.s" || { echo "caller-save reloads missing" >&2; exit 1; }
+                 restored["cv_mixed"] && restored["__sched_cpucount"] && promoted) }
+' "$tmp/caller-save.s" || { echo "expected caller-register code missing" >&2; exit 1; }
 cc -O2 -o "$tmp/caller-save" "$tmp/caller-save.s" "$caller_save.c" "$caller_save.S"
 "$tmp/caller-save"
 

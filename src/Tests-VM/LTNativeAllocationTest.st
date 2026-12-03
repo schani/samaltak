@@ -20,6 +20,13 @@ allocate: names in: body registers: registers
 	^LTNativeAllocation new allocate: names body: body
 		parameters: #() incoming: #() registers: registers dispatchTables: #()
 !
+promote: names in: body tables: tables
+	^LTNativeAllocation new promote: names body: body parameters: #() incoming: #()
+		dispatchTables: tables registers: #('%rdi') clobber: [:callee | true]
+!
+call
+	^CExprStatement expression: (CCall function: 'foreign_call' arguments: #() type: self word)
+!
 backedgeBody: jump
 	^CBlock new
 		add: (self assign: 'kept' value: self constant);
@@ -140,4 +147,80 @@ testAtomicLocalCannotGetARegister
 	body := CBlock with: (CExprStatement expression: (CVarRef name: 'flag' type: type)).
 	allocations := self allocate: #('flag') in: body registers: #('%rbx').
 	self assert: allocations isEmpty
+!
+testPromotesCallFreeSpillsInComputedDispatch
+	| type table jump body promotion |
+	type := CArrayType of: (CPointerType to: (CTypeRegistry default at: 'void')) count: 1.
+	table := (CDeclaration name: 'ops' type: type initializer: (CDispatchTable labels: #('again'))) beStatic; yourself.
+	jump := CGoto computed: (CIndex base: (CVarRef name: 'ops' type: type)
+		index: (CConst value: 0 type: self word) type: type target).
+	body := CBlock new
+		add: self call;
+		add: (CLabel name: 'again');
+		add: (self assign: 'first' value: self constant);
+		add: (CExprStatement expression: (self var: 'first'));
+		add: (self assign: 'second' value: self constant);
+		add: (CExprStatement expression: (self var: 'second'));
+		add: jump;
+		yourself.
+	promotion := self promote: #('first' 'second') in: body tables: {table}.
+	self assert: promotion first size equals: 2.
+	self assert: promotion first values asSet equals: #('%rdi') asSet.
+	self assert: (promotion second at: body statements first expression) isEmpty
+!
+testDoesNotPromoteUnsafeSpills
+	| body promotion |
+	body := CBlock new
+		add: (self assign: 'crosses_call' value: self constant);
+		add: self call;
+		add: (CExprStatement expression: (self var: 'crosses_call'));
+		add: (CIf condition: (self var: 'flag')
+			then: (CBlock with: (self assign: 'possibly_undefined' value: self constant)) else: nil);
+		add: (CExprStatement expression: (self var: 'possibly_undefined'));
+		add: (self assign: 'addressed' value: self constant);
+		add: (CExprStatement expression: (CUnary operator: '&' operand: (self var: 'addressed')
+			type: (CPointerType to: self word)));
+		add: (CExprStatement expression: (self var: 'addressed'));
+		add: (self assign: 'far' value: self constant);
+		yourself.
+	1 to: 300 do: [:i | body add: (CLabel name: 'point_' , i printString)].
+	body add: (CReturn expression: (self var: 'far')).
+	promotion := self promote: #('crosses_call' 'possibly_undefined' 'addressed' 'far') in: body tables: #().
+	self assert: promotion first isEmpty
+!
+testExistingLoopPromotionKeepsItsRegister
+	| body loop promotion |
+	loop := CBlock new
+		add: (self assign: 'hot' value: self constant);
+		add: (CExprStatement expression: (self var: 'hot'));
+		add: (CExprStatement expression: (self var: 'hot'));
+		yourself.
+	body := CBlock new
+		add: self call;
+		add: (self assign: 'other' value: self constant);
+		add: (CWhile condition: (self var: 'flag') body: loop);
+		yourself.
+	20 timesRepeat: [body add: (CExprStatement expression: (self var: 'other'))].
+	promotion := self promote: #('other' 'hot') in: body tables: #().
+	self assert: promotion first size equals: 1.
+	self assert: (promotion first at: 'hot') equals: '%rdi'
+!
+testForStepBreakKeepsOuterValueLiveAcrossCall
+	| call step outer body promotion |
+	call := self call.
+	step := CStatementExpr block: (CBlock with: CBreak new) result: self constant type: self word.
+	outer := CBlock new.
+	10 timesRepeat: [outer add: (CExprStatement expression: (self var: 'kept'))].
+	outer
+		add: (CFor init: self constant condition: (self var: 'flag') step: step body: (CBlock with: call));
+		add: (self assign: 'kept' value: self constant);
+		add: CBreak new.
+	body := CBlock new
+		add: (self assign: 'kept' value: self constant);
+		add: (CWhile condition: nil body: outer);
+		add: (CReturn expression: (self var: 'kept'));
+		yourself.
+	promotion := self promote: #('kept') in: body tables: #().
+	self assert: (promotion first at: 'kept') equals: '%rdi'.
+	self assert: (promotion second at: call expression) asArray equals: #('%rdi')
 ! !

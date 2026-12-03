@@ -140,7 +140,7 @@ allocateRegistersFor: names body: body tables: tables
 	homes := allocation values asSet.
 	savedRegisters := self nonvolatileRegisters select: [:r | homes includes: r].
 	hasCalls ifFalse: [^self].
-	spills := ranked reject: [:n | (locations includesKey: n) or: [(weights at: n) < 4]].
+	spills := ranked reject: [:n | (locations includesKey: n) or: [(weights at: n) < 2]].
 	spills isEmpty ifTrue: [^self].
 	promotion := LTNativeAllocation new
 		promote: spills body: body parameters: parameters incoming: incomingLocations
