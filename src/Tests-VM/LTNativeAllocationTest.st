@@ -224,3 +224,95 @@ testForStepBreakKeepsOuterValueLiveAcrossCall
 	self assert: (promotion first at: 'kept') equals: '%rdi'.
 	self assert: (promotion second at: call expression) asArray equals: #('%rdi')
 ! !
+
+LTNativeFunction subclass: #LTNativeRegisterMoveEmitter
+	instanceVariableNames: ''
+	classVariableNames: ''
+	package: 'Tests-VM'!
+
+!LTNativeRegisterMoveEmitter methodsFor: 'testing'!
+initialize
+	super initialize.
+	stream := WriteStream on: String new.
+	parameters := #('start' 'base').
+	types := Dictionary newFrom: {'start' -> self word. 'base' -> self word}.
+	callerSlots := Dictionary newFrom: {'%rdi' -> '-8(%rbp)'. '%rsi' -> '-16(%rbp)'}.
+	locations := Dictionary newFrom: {'start' -> '%rdi'. 'base' -> '%rsi'}
+!
+word
+	^CTypeRegistry default at: 'int64_t'
+!
+incoming: sources homes: homes
+	incomingLocations := sources.
+	parameters with: homes do: [:n :r | locations at: n put: r].
+	self loadParameters
+!
+callArguments: args preserving: preserved
+	^self placeDirectArguments: args types: (args collect: [:a | self word])
+		into: #('%rdi' '%rsi') preserving: preserved
+!
+spill: name type: type
+	types at: name put: type.
+	locations at: name put: '-24(%rbp)'
+!
+assembly
+	^stream contents lines collect: [:line | line trimBoth]
+! !
+
+!LTNativeAllocationTest methodsFor: 'ABI register moves'!
+testIncomingMoveReordersWithoutSpilling
+	| emitter |
+	emitter := LTNativeRegisterMoveEmitter new.
+	emitter incoming: #('%r8' '%rdx') homes: #('%rdi' '%r8').
+	self assert: emitter assembly asArray equals: #('movq %r8, %rdi' 'movq %rdx, %r8')
+!
+testIncomingMoveCycleUsesSavedSource
+	| emitter |
+	emitter := LTNativeRegisterMoveEmitter new.
+	emitter incoming: #('%rdi' '%rsi') homes: #('%rsi' '%rdi').
+	self assert: emitter assembly asArray equals: #('movq %rsi, -16(%rbp)' 'movq %rdi, %rsi' 'movq -16(%rbp), %rdi')
+!
+testDirectArgumentReadsOldDestinationAndPreservesIt
+	| emitter offset |
+	emitter := LTNativeRegisterMoveEmitter new.
+	offset := CBinary operator: '+' left: (self var: 'start') right: self constant type: self word.
+	self assert: (emitter callArguments: {self constant. offset} preserving: #('%rdi')).
+	self assert: emitter assembly asArray equals: #('movq %rdi, -8(%rbp)' 'leaq 17(%rdi), %rsi' 'movq $17, %rdi')
+!
+testDirectArgumentCycleOrEffectFallsBackWithoutEmission
+	| emitter call |
+	emitter := LTNativeRegisterMoveEmitter new.
+	self deny: (emitter callArguments: {self var: 'base'. self var: 'start'} preserving: #('%rdi')).
+	call := CCall function: 'side_effect' arguments: #() type: self word.
+	self deny: (emitter callArguments: {self constant. call} preserving: #('%rdi')).
+	self assert: emitter assembly isEmpty
+!
+testDirectArgumentReadsBothAddressRegisters
+	| pointer offset emitter |
+	pointer := CPointerType to: self word.
+	offset := CBinary operator: '+' left: (CVarRef name: 'start' type: pointer)
+		right: (self var: 'base') type: pointer.
+	emitter := LTNativeRegisterMoveEmitter new.
+	self assert: (emitter callArguments: {self constant. offset} preserving: #()).
+	self assert: emitter assembly asArray equals: #('leaq (%rdi,%rsi,8), %rsi' 'movq $17, %rdi').
+	emitter := LTNativeRegisterMoveEmitter new.
+	self assert: (emitter callArguments: {offset. self constant} preserving: #()).
+	self assert: emitter assembly asArray equals: #('leaq (%rdi,%rsi,8), %rdi' 'movq $17, %rsi')
+!
+testIncomingMoveLoadsStackArgumentWithoutClobber
+	| emitter |
+	emitter := LTNativeRegisterMoveEmitter new.
+	emitter incoming: #(0 '%rdi') homes: #('%rdi' '%rsi').
+	self assert: emitter assembly asArray equals: #('movq %rdi, %rsi' 'movq 16(%rbp), %rdi')
+!
+testDirectArgumentLeavesSpillAndAtomicCastOnFallback
+	| emitter atomic ref |
+	emitter := LTNativeRegisterMoveEmitter new.
+	emitter spill: 'base' type: self word.
+	self deny: (emitter callArguments: {self constant. self var: 'base'} preserving: #('%rdi')).
+	atomic := CTypedefType named: 'cell_value' for: (CTypeRegistry default at: 'atomic_int').
+	emitter spill: 'base' type: atomic.
+	ref := CCast to: self word operand: (CVarRef name: 'base' type: atomic).
+	self deny: (emitter callArguments: {self constant. ref} preserving: #('%rdi')).
+	self assert: emitter assembly isEmpty
+! !

@@ -15,27 +15,42 @@ convertVectorFrom: source to: target
 	(target isVoid or: [(self isNativeVector: source) and: [self isNativeVector: target]]) ifTrue: [^self].
 	^TranslationError signal: 'native x86-64: unsupported vector conversion from ' , source name , ' to ' , target name
 !
+moveVectorMask: value into: destination
+	| call |
+	call := value.
+	[call class == CCast and: [call operand type isInteger and: [call operand type size >= 4]]] whileTrue: [
+		call := call operand].
+	(call class == CCall and: [call function = '_mm_movemask_epi8' and: [
+		(module libraryForFunction: call function) == Sse2]]) ifFalse: [^false].
+	^self emitVectorMask: call into: destination
+!
+emitVectorMask: call into: destination
+	| args type |
+	args := call arguments.
+	type := call type.
+	(args size = 1 and: [(self isNativeVector: args first type) and: [
+		type isInteger and: [type size = 4 and: [type isSigned]]]]) ifFalse: [^self unsupportedExpression: call].
+	self expression: args first.
+	self emit: 'pmovmskb %xmm15, ' , (self register: destination bytes: 4).
+	^true
+!
 vectorIntrinsic: aCall
 	^self vectorIntrinsic: aCall into: '%xmm15'
 !
 vectorIntrinsic: aCall into: destination
-	| name args type |
+	| name args type source |
 	name := aCall function.
 	(name isString and: [(module libraryForFunction: name) == Sse2]) ifFalse: [^false].
 	args := aCall arguments.
 	type := aCall type.
-	name = '_mm_movemask_epi8' ifTrue: [
-		(args size = 1 and: [(self isNativeVector: args first type) and: [
-			type isInteger and: [type size = 4 and: [type isSigned]]]])
-			ifFalse: [^self unsupportedExpression: aCall].
-		self expression: args first.
-		self emit: 'pmovmskb %xmm15, %eax'.
-		^true].
+	name = '_mm_movemask_epi8' ifTrue: [^self emitVectorMask: aCall into: '%rax'].
 	(self isNativeVector: type) ifFalse: [^self unsupportedExpression: aCall].
 	name = '_mm_set1_epi8' ifTrue: [
 		(args size = 1 and: [args first type isInteger]) ifFalse: [^self unsupportedExpression: aCall].
-		self expression: args first.
-		self emit: 'movd %eax, ' , destination.
+		"Only the low byte reaches the replicated vector lanes."
+		source := self expressionRegister: args first width: 1.
+		source ifNil: [self expression: args first. source := '%rax'].
+		self emit: 'movd ' , (self register: source bytes: 4) , ', ' , destination.
 		self emit: 'punpcklbw ' , destination , ', ' , destination.
 		self emit: 'punpcklwd ' , destination , ', ' , destination.
 		self emit: 'pshufd $0, ' , destination , ', ' , destination.

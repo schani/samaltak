@@ -36,6 +36,17 @@ ltReuseSse: n
 	answer := sse movemask: (sse cmpeq: (sse set1: (self scratch: n) asInt8) with: (sse set1: kept asInt8)).
 	^answer + n asInt32
 !
+ltReuseMasks: bytes lane: lane
+	<export>
+	<var: #bytes type: 'uint8_t *'>
+	<var: #lane type: 'int64_t'>
+	<returns: 'int64_t'>
+	| matching wide narrow |
+	matching := sse cmpeq: (sse loadu: (self cCoerce: bytes to: '__m128i *')) with: (sse set1: lane asInt8).
+	wide := (sse movemask: matching) asUInt64.
+	narrow := (sse movemask: matching) asInt8.
+	^wide asInt64 * 256 + narrow asInt64
+!
 ltReuseStore: n into: data
 	<export>
 	<var: #n type: 'int64_t'>

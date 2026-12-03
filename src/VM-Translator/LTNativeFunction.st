@@ -288,8 +288,8 @@ mayCall: callee
 	^(module signatureFor: callee) notNil and: [library ~~ Sse2]
 !
 loadParameters
-	| displaced |
-	"Save displaced register arguments before overwriting incoming registers."
+	| moves scheduled displaced |
+	"Spill stack homes before scheduling register moves."
 	parameters doWithIndex: [:n :i |
 		| loc source t |
 		loc := locations at: n ifAbsent: [nil].
@@ -299,6 +299,16 @@ loadParameters
 			t isFloat
 				ifTrue: [self moveFloat: t from: source to: loc]
 				ifFalse: [self storeType: t from: source to: loc]]].
+	moves := OrderedCollection new.
+	parameters doWithIndex: [:n :i |
+		| loc source |
+		loc := locations at: n ifAbsent: [nil].
+		source := incomingLocations at: i.
+		(loc notNil and: [loc beginsWith: '%']) ifTrue: [
+			moves add: {loc. {source}. types at: n}]].
+	scheduled := self orderRegisterMoves: moves.
+	scheduled ifNotNil: [
+		^scheduled do: [:move | self loadParameterOf: move third from: move second first into: move first]].
 	displaced := self saveOverwrittenParameterSources.
 	parameters doWithIndex: [:n :i |
 		| loc source t |
@@ -307,11 +317,29 @@ loadParameters
 			t := types at: n.
 			source := incomingLocations at: i.
 			displaced ifNotNil: [source := displaced at: source ifAbsent: [source]].
-			source isInteger ifTrue: [source := self incomingStackArgument: source].
-			(source beginsWith: '%xmm') ifTrue: [
-				self moveFloat: t from: source to: '%rax'.
-				source := '%rax'].
-			self loadType: t from: source into: loc]]
+			self loadParameterOf: t from: source into: loc]]
+!
+loadParameterOf: type from: source into: destination
+	| operand |
+	operand := source isInteger ifTrue: [self incomingStackArgument: source] ifFalse: [source].
+	(operand beginsWith: '%xmm') ifTrue: [
+		self moveFloat: type from: operand to: '%rax'.
+		operand := '%rax'].
+	self loadType: type from: operand into: destination
+!
+orderRegisterMoves: moves
+	"Don't overwrite a register that another pending move still reads."
+	| pending ordered |
+	pending := moves copy.
+	ordered := OrderedCollection new.
+	[pending isEmpty] whileFalse: [
+		| ready |
+		ready := pending detect: [:move |
+			pending noneSatisfy: [:other | move ~~ other and: [other second includes: move first]]]
+			ifNone: [^nil].
+		pending remove: ready.
+		ordered add: ready].
+	^ordered
 !
 saveOverwrittenParameterSources
 	| displaced written |
@@ -636,10 +664,13 @@ call: aCCall preservingAt: site
 		| live |
 		live := callerSites at: site ifAbsent: [self error: 'untracked caller-save site'].
 		self volatileHomeRegisters select: [:r | live includes: r]].
-	self stageArguments: args types: argumentTypes into: placement preserving: preserved.
-	stackBytes := self outgoingStackBytes: placement.
-	stackBytes > 0 ifTrue: [self emit: 'subq $' , stackBytes printString , ', %rsp'].
-	2 to: args size do: [:i | self popArgument: (argumentTypes at: i) into: (placement at: i)].
+	stackBytes := 0.
+	(callee isString and: [self placeDirectArguments: args types: argumentTypes into: placement preserving: preserved])
+		ifFalse: [
+			self stageArguments: args types: argumentTypes into: placement preserving: preserved.
+			stackBytes := self outgoingStackBytes: placement.
+			stackBytes > 0 ifTrue: [self emit: 'subq $' , stackBytes printString , ', %rsp'].
+			2 to: args size do: [:i | self popArgument: (argumentTypes at: i) into: (placement at: i)]].
 	callee isString ifFalse: [self popInto: '%r11'].
 	signature isVariadic ifTrue: [self setVectorArgumentCount: argumentTypes locations: placement].
 	callee isString
@@ -659,6 +690,58 @@ signatureForCall: callee
 	^self error: ((module isGlobal: callee)
 		ifTrue: ['cannot call native data symbol ' , callee]
 		ifFalse: ['undeclared native function ' , callee])
+!
+placeDirectArguments: args types: argumentTypes into: placement preserving: preserved
+	"Single-instruction register arguments need no expression-stack staging."
+	| moves scheduled |
+	moves := OrderedCollection new.
+	args doWithIndex: [:arg :i |
+		| dest operand |
+		dest := placement at: i.
+		(dest isString and: [(dest beginsWith: '%xmm') not]) ifFalse: [^false].
+		operand := self directWordArgument: arg as: (argumentTypes at: i).
+		operand ifNil: [^false].
+		moves add: {dest. ((operand second substrings: '(), ') select: [:part | part beginsWith: '%']).
+			operand first. operand second}].
+	scheduled := self orderRegisterMoves: moves.
+	scheduled ifNil: [^false].
+	self saveCallerRegisters: preserved.
+	scheduled do: [:move |
+		move first = move fourth ifFalse: [
+			self emit: move third , ' ' , move fourth , ', ' , move first]].
+	^true
+!
+directWordArgument: node as: abiType
+	| type operand base delta |
+	node isPure ifFalse: [^nil].
+	type := self valueType: node type.
+	((type isInteger or: [type isPointer]) and: [type size = 8 and: [
+		(abiType isInteger or: [abiType isPointer]) and: [abiType size = 8]]]) ifFalse: [^nil].
+	operand := self directIntegerOperand: node type: type shift: false.
+	"Keep memory reads on the evaluated-argument path."
+	operand ifNotNil: [
+		((operand beginsWith: '%') or: [operand beginsWith: '$']) ifFalse: [^nil].
+		^{ 'movq'. operand }].
+	((node isKindOf: CCast) and: [(node operand type isInteger or: [node operand type isPointer]) and: [
+		node operand type size = 8]]) ifTrue: [^self directWordArgument: node operand as: abiType].
+	((node isKindOf: CBinary) and: [#('+' '-') includes: node operator]) ifFalse: [^nil].
+	type isPointer ifTrue: [
+		node left type isPointerLike ifFalse: [^nil].
+		(self registerDereferenceOperand: node) ifNotNil: [:address | ^{ 'leaq'. address }].
+		node operator = '+' ifFalse: [^nil].
+		operand := self indexedAddress: node left index: node right
+			scale: (self pointerScale: node left type) materialize: false.
+		^operand ifNotNil: [{ 'leaq'. operand }]].
+	(node left type isInteger and: [node right type isInteger and: [
+		(self commonInteger: node left type with: node right type) size = 8]]) ifFalse: [^nil].
+	base := self expressionRegister: node left width: 8.
+	base ifNil: [^nil].
+	delta := self scalarConstant: node right.
+	delta ifNil: [^nil].
+	node operator = '-' ifTrue: [delta := delta negated].
+	delta := self signedBits: delta width: 64.
+	(delta between: -16r80000000 and: 16r7FFFFFFF) ifFalse: [^nil].
+	^{ 'leaq'. delta printString , '(' , base , ')' }
 !
 stageArguments: args types: types into: placement preserving: preserved
 	| first |

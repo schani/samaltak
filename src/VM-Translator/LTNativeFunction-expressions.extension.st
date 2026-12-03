@@ -633,15 +633,21 @@ tryMoveToRegister: aNode
 	dest := self registerOfVariable: left.
 	dest isNil ifTrue: [^false].
 	right := aNode right.
-	left type size = 8 ifFalse: [
-		"Both homes already contain the same normalized value."
-		^right isVariable and: [left type = right type and: [dest = (self registerOfVariable: right)]]].
+	(left type isInteger and: [left type size >= 4 and: [
+		right type isInteger and: [right type size >= 4]]]) ifTrue: [
+		(self moveVectorMask: right into: dest) ifTrue: [^true]].
 	(right type isInteger or: [right type isPointer]) ifFalse: [^false].
-	value := self scalarConstant: right.
-	value notNil ifTrue: [self moveExpressionConstant: value into: dest. ^true].
-	source := self expressionRegister: right width: 8.
+	left type size = 8
+		ifTrue: [
+			value := self scalarConstant: right.
+			value notNil ifTrue: [self moveExpressionConstant: value into: dest. ^true].
+			source := self expressionRegister: right width: 8]
+		ifFalse: [
+			(right type sameAs: left type) ifFalse: [^false].
+			(right isVariable and: [left type = right type and: [dest = (self registerOfVariable: right)]])
+				ifTrue: [^true]].
 	source notNil ifTrue: [
-		source = dest ifFalse: [self emit: 'movq ' , source , ', ' , dest].
+		self loadWordFrom: source into: dest.
 		^true].
 	(right class == CBinary and: [
 		right type isPointer and: [right left type isPointerLike and: [right right type isInteger and: [
@@ -651,7 +657,7 @@ tryMoveToRegister: aNode
 	((right isKindOf: CIndex) or: [(right isKindOf: CMember) or: [
 		(right isKindOf: CUnary) and: [right operator = '*']]]) ifFalse: [^false].
 	storage := self storageTypeOfExpression: right.
-	(right type sameAs: storage) ifFalse: [^false].
+	((right type sameAs: storage) and: [left type size = 8 or: [left type sameAs: storage]]) ifFalse: [^false].
 	self loadType: storage from: (self memoryOperandOf: right) into: dest.
 	^true
 !
