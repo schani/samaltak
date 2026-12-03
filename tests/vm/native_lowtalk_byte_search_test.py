@@ -12,6 +12,7 @@ import random
 import shlex
 from statistics import median
 import subprocess
+import sys
 import tempfile
 from time import process_time_ns
 
@@ -29,9 +30,9 @@ def st_string(path):
     return "'" + str(path).replace("'", "''") + "'"
 
 
-def build_backends(args, directory):
+def build_objects(args, directory):
     assembly, obj = directory / "byte_search.s", directory / "byte_search.o"
-    c_dir, wrapper = directory / "c", directory / "repeat.c"
+    c_dir, reference = directory / "c", directory / "c.o"
     subprocess.run(
         [args.vm, args.image, "--headless", "--load", Path(__file__).with_name(
             "native_lowtalk_byte_search_driver.st").resolve(), "--eval", f"""
@@ -49,6 +50,15 @@ def build_backends(args, directory):
         cwd=ROOT, check=True,
     )
     subprocess.run(["as", "--64", "--fatal-warnings", "-o", obj, assembly], check=True)
+    subprocess.run(
+        [*args.cc, "-std=gnu11", "-O2", "-DSAMALTAK_NO_PLATFORM", "-fPIC",
+         "-c", c_dir / "byte_search.c", "-o", reference], check=True,
+    )
+    return reference, obj
+
+
+def link_backends(args, directory, objects):
+    wrapper = directory / "repeat.c"
     wrapper.write_text("""
 #include <stdint.h>
 
@@ -64,11 +74,11 @@ int64_t repeat_search(uint8_t *needle, int64_t m, uint8_t *haystack,
 }
 """)
     implementations = []
-    for name, source in (("C", c_dir / "byte_search.c"), ("native", obj)):
+    for name, obj in zip(("C", "native"), objects):
         so = directory / f"{name}.so"
         subprocess.run(
-            [*args.cc, "-std=gnu11", "-O2", "-DSAMALTAK_NO_PLATFORM", "-fPIC", "-shared",
-             "-Wl,-z,defs", "-o", so, wrapper, source], check=True,
+            [*args.cc, "-std=gnu11", "-O2", "-fPIC", "-shared",
+             "-Wl,-z,defs", "-o", so, wrapper, obj], check=True,
         )
         library = ct.CDLL(str(so), mode=os.RTLD_LOCAL)
         library.index_of_bytes.argtypes = SEARCH_TYPES
@@ -181,7 +191,9 @@ def main():
     parser.add_argument("image", type=Path)
     parser.add_argument("vm", type=Path)
     parser.add_argument("--bench", action="store_true", help="report paired process CPU medians")
-    parser.add_argument("--check", action="store_true", help="fail if any native median is >5%% slower")
+    gate = parser.add_mutually_exclusive_group()
+    gate.add_argument("--check", action="store_true", help="fail on >5%% native slowdown or code growth")
+    gate.add_argument("--size-only", action="store_true", help="check module object code size without timings")
     parser.add_argument("--runs", type=int, default=11)
     parser.add_argument("--cpu", type=int, help="benchmark CPU (default: first allowed)")
     parser.add_argument("--build-dir", type=Path, help="keep generated files in its byte-search subdirectory")
@@ -195,7 +207,16 @@ def main():
         with tempfile.TemporaryDirectory(prefix="native-byte-search-") as tmp:
             directory = args.build_dir.resolve() / "byte-search" if args.build_dir else Path(tmp)
             directory.mkdir(exist_ok=True, parents=True)
-            implementations = build_backends(args, directory)
+            objects = build_objects(args, directory)
+            size_status = 0
+            if args.bench or args.check or args.size_only:
+                size_status = subprocess.run(
+                    [sys.executable, ROOT / "tools/native_code_size.py", "--object", *objects,
+                     *(["--report-only"] if not (args.check or args.size_only) else [])],
+                ).returncode
+                if args.size_only or size_status not in (0, 1):
+                    return size_status if size_status >= 0 else 2
+            implementations = link_backends(args, directory, objects)
             differential(implementations)
             if args.bench or args.check:
                 allowed = os.sched_getaffinity(0)
@@ -208,9 +229,10 @@ def main():
                 over_budget = benchmark(implementations, args.runs)
                 if args.check and over_budget:
                     parser.exit(1, f"native ByteSearch: >5% slower: {', '.join(over_budget)}\n")
+            return size_status
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"native ByteSearch: {error}\n")
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

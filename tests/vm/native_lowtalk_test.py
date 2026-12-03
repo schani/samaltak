@@ -10,6 +10,7 @@ import random
 import shlex
 from statistics import median
 import subprocess
+import sys
 import tempfile
 from time import process_time_ns
 
@@ -20,15 +21,14 @@ MASK = (1 << 64) - 1
 U64 = ct.c_uint64
 
 
-def build_backends(args, directory):
+def build_objects(args, directory):
     native = directory / "native.o"
     c_dir = directory / "c"
-    native_so, c_so = directory / "native.so", directory / "c.so"
+    reference = directory / "c.o"
     subprocess.run(
         [ROOT / "tools/native-lowtalk.py", "--vm", args.vm, "--image", args.image,
          "-o", native, MODULE], check=True,
     )
-    subprocess.run(["ld", "-shared", "-z", "text", "-o", native_so, native], check=True)
     c_path = "'" + str(c_dir).replace("'", "''") + "'"
     subprocess.run(
         [args.vm, args.image, "--headless", "--eval", f"""
@@ -42,9 +42,17 @@ def build_backends(args, directory):
     )
     subprocess.run(
         [*args.cc, "-std=gnu11", "-O2", "-fPIC",
-         "-include", "string.h", "-shared", "-o", c_so, c_dir / "native_lowtalk_kernels.c"],
+         "-include", "string.h", "-c", c_dir / "native_lowtalk_kernels.c", "-o", reference],
         check=True,
     )
+    return reference, native
+
+
+def link_backends(args, directory, objects):
+    c_so, native_so = directory / "c.so", directory / "native.so"
+    reference, native = objects
+    subprocess.run([*args.cc, "-shared", "-o", c_so, reference], check=True)
+    subprocess.run(["ld", "-shared", "-z", "text", "-o", native_so, native], check=True)
     return ct.CDLL(str(c_so)), ct.CDLL(str(native_so))
 
 
@@ -169,7 +177,9 @@ def main():
     parser.add_argument("image", type=Path)
     parser.add_argument("vm", type=Path)
     parser.add_argument("--bench", action="store_true", help="report paired performance medians")
-    parser.add_argument("--check", action="store_true", help="fail if any native median is >5%% slower")
+    gate = parser.add_mutually_exclusive_group()
+    gate.add_argument("--check", action="store_true", help="fail on >5%% native slowdown or code growth")
+    gate.add_argument("--size-only", action="store_true", help="check module object code size without timings")
     parser.add_argument("--runs", type=int, default=11, help="pairs of timed samples per kernel")
     parser.add_argument("--cpu", type=int, help="benchmark CPU (default: first allowed)")
     parser.add_argument("--build-dir", type=Path, help="keep generated files in this directory")
@@ -183,7 +193,16 @@ def main():
         with tempfile.TemporaryDirectory(prefix="native-lowtalk-") as tmp:
             directory = args.build_dir.resolve() if args.build_dir else Path(tmp)
             directory.mkdir(exist_ok=True, parents=True)
-            implementations = [kernels(lib) for lib in build_backends(args, directory)]
+            objects = build_objects(args, directory)
+            size_status = 0
+            if args.bench or args.check or args.size_only:
+                size_status = subprocess.run(
+                    [sys.executable, ROOT / "tools/native_code_size.py", "--object", *objects,
+                     *(["--report-only"] if not (args.check or args.size_only) else [])],
+                ).returncode
+                if args.size_only or size_status not in (0, 1):
+                    return size_status if size_status >= 0 else 2
+            implementations = [kernels(lib) for lib in link_backends(args, directory, objects)]
             correctness(implementations)
             if args.bench or args.check:
                 allowed = os.sched_getaffinity(0)
@@ -196,9 +215,10 @@ def main():
                 over_budget = benchmark(implementations, args.runs)
                 if args.check and over_budget:
                     parser.exit(1, f"native Lowtalk: >5% slower: {', '.join(over_budget)}\n")
+            return size_status
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"native Lowtalk: {error}\n")
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

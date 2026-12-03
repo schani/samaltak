@@ -8,6 +8,7 @@ import re
 from resource import RUSAGE_CHILDREN, getrusage
 from statistics import median
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 MODES = {
@@ -90,16 +91,29 @@ def compare(args, image):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("image", type=Path, help="image with AWFY Storage and Richards (or use --bootstrap)")
+    parser.add_argument("image", type=Path, nargs="?",
+                        help="image with AWFY Storage and Richards (omitted for --size-only)")
     parser.add_argument("reference", type=Path, help="GCC headless VM")
     parser.add_argument("native", type=Path, help="fully native headless VM")
-    parser.add_argument("--cpu", type=int, required=True, help="one allowed Linux CPU")
+    parser.add_argument("--cpu", type=int, help="one allowed Linux CPU (required for timings)")
     parser.add_argument("--bootstrap", type=Path, help="normal VM to preload AWFY into a temporary image once")
     parser.add_argument("--pairs", type=int, default=7)
     parser.add_argument("--mode", choices=MODES, action="append", help="repeat to select modes (default: all)")
-    parser.add_argument("--check", action="store_true",
-                        help="fail if any native phase CPU-time median exceeds GCC's by >5%% (excludes process time)")
+    gate = parser.add_mutually_exclusive_group()
+    gate.add_argument("--check", action="store_true",
+                      help="fail if native executable code or any phase CPU-time median exceeds GCC's by >5%%")
+    gate.add_argument("--size-only", action="store_true", help="check executable code size without timings")
     args = parser.parse_args()
+    if not args.size_only and (args.image is None or args.cpu is None):
+        parser.error("timings require IMAGE and --cpu")
+
+    size_status = 0
+    if args.check or args.size_only:
+        size_status = subprocess.run(
+            [sys.executable, ROOT.parents[2] / "tools/native_code_size.py", "--", args.reference, args.native],
+        ).returncode
+        if args.size_only or size_status not in (0, 1):
+            parser.exit(size_status if size_status >= 0 else 2)
     if not 1 <= args.pairs <= 50:
         parser.error("--pairs must be between 1 and 50")
     if args.cpu not in os.sched_getaffinity(0):
@@ -121,7 +135,8 @@ def main():
     if args.check and over_budget:
         parser.exit(1, "native headless --check: phase CPU-time medians >5% slower than GCC:\n"
                     + "\n".join(over_budget) + "\n")
+    return size_status
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
