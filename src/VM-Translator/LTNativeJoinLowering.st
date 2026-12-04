@@ -14,13 +14,17 @@ on: anEmitter types: typeMap homes: homeMap escaped: escapeSet body: aBody
 	body := aBody
 !
 plan: statements from: start to: stop
-	| plan |
+	| plan allocation |
 	plan := LTNativeJoinGraph new build: statements from: start to: stop on: self.
 	plan ifNil: [^nil].
 	self windowLocals: statements from: start to: stop.
 	^[
-		(LTNativeJoinAllocation new assign: plan on: self)
-			ifTrue: [plan] ifFalse: [nil]
+		allocation := LTNativeJoinAllocation new.
+		(allocation prepare: plan on: self)
+			ifFalse: [nil]
+			ifTrue: [
+				LTNativeJoinX64Selection new select: plan.
+				allocation assign ifTrue: [plan] ifFalse: [nil]]
 	] ensure: [windowCounts := nil]
 !
 registers
@@ -218,15 +222,22 @@ emitBlock: block next: next
 	term first == #return ifTrue: [
 		term second ifNotNil: [:result | self move: result root binding to: '%rax' type: result type].
 		^function jump: function returnLabel].
-	term first == #branch ifFalse: [self error: 'invalid join terminator'].
 	yes := block edges first.
 	no := block edges second.
-	self compare: term third left: term fourth root binding right: term fifth root binding.
+	self emitBranchFlags: term.
 	yes target == next ifTrue: [
 		function jumpExpressionCondition: term second ifTrue: false to: (self takenEdge: no).
 		^self emitEdge: yes next: next].
 	function jumpExpressionCondition: term second ifTrue: true to: (self takenEdge: yes).
 	self emitEdge: no next: next
+!
+emitBranchFlags: term
+	| lhs |
+	lhs := term fourth root binding.
+	term first == #branch ifTrue: [^self compare: term third left: lhs right: term fifth root binding].
+	term first == #maskBranch ifTrue: [
+		^function emit: 'testb $' , term third printString , ', ' , (function register: lhs bytes: 1)].
+	self error: 'invalid join terminator'
 !
 takenEdge: edge
 	| label |

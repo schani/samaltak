@@ -63,3 +63,17 @@ entry
 entry: edge
 	entry := edge
 ! !
+
+!LTNativeJoinBlock methodsFor: 'uses'!
+terminatorInputsDo: aBlock
+	| op |
+	op := terminator first.
+	op == #branch ifTrue: [aBlock value: terminator fourth. aBlock value: terminator fifth].
+	op == #maskBranch ifTrue: [aBlock value: terminator fourth].
+	(op == #return and: [terminator second notNil]) ifTrue: [aBlock value: terminator second]
+!
+edgeInputsDo: aBlock
+	edges do: [:edge |
+		edge writes do: [:write | aBlock value: write second].
+		edge arguments do: aBlock]
+! !

@@ -6,7 +6,7 @@ Object subclass: #LTNativeJoinAllocation
 LTNativeJoinAllocation comment: 'I solve bounded live-in and dirty sets on the CFG, rename logical locals to typed values, and allocate their block arguments and value intervals. No target code is emitted until every edge and block is assigned.'!
 
 !LTNativeJoinAllocation methodsFor: 'planning'!
-assign: aGraph on: aTarget
+prepare: aGraph on: aTarget
 	graph := aGraph.
 	target := aTarget.
 	registers := target registers.
@@ -27,12 +27,15 @@ assign: aGraph on: aTarget
 	self solveDirty.
 	self solveLive.
 	self checkWindowEntries ifTrue: [self solveLive].
-	self assignParameters ifFalse: [^false].
+	self createParameters ifFalse: [^false].
 	graph blocks do: [:block | (self rename: block) ifFalse: [^false]].
+	^graph blocks allSatisfy: [:block | self prepareEdges: block]
+!
+assign
+	self assignParameters ifFalse: [^false].
 	graph blocks do: [:block |
 		(block == graph blocks first or: [block name notNil]) ifTrue: [self canonicalEntry: block]].
 	graph blocks do: [:block |
-		(self prepareEdges: block) ifFalse: [^false].
 		(self assignValues: block) ifFalse: [^false].
 		(self assignEdges: block) ifFalse: [^false]].
 	^useful
@@ -108,22 +111,29 @@ checkWindowEntries
 			block live do: [:name | exitDead remove: name ifAbsent: []]]].
 	^exitDead size ~= before
 !
+createParameters
+	graph names do: [:name |
+		graph blocks do: [:block |
+			(block live includes: name) ifTrue: [
+				| typeHome |
+				typeHome := graph local: name.
+				typeHome second ifNil: [^false].
+				block parameters add: (LTNativeJoinValue op: #parameter type: typeHome first inputs: #() detail: name)]]].
+	^true
+!
 assignParameters
 	graph names do: [:name |
 		| forbidden color |
 		forbidden := Set new.
 		graph blocks do: [:block |
 			(block live includes: name) ifTrue: [
-				block parameters do: [:parameter | forbidden add: parameter binding]]].
+				block parameters do: [:parameter |
+					parameter binding ifNotNil: [:reg | forbidden add: reg]]]].
 		color := registers detect: [:reg | (forbidden includes: reg) not] ifNone: [nil].
 		graph blocks do: [:block |
 			(block live includes: name) ifTrue: [
-				| value |
 				color ifNil: [^false].
-				(graph local: name) second ifNil: [^false].
-				value := LTNativeJoinValue op: #parameter type: (graph local: name) first inputs: #() detail: name.
-				value binding: color.
-				block parameters add: value]]].
+				(block parameters detect: [:parameter | parameter detail = name]) binding: color]]].
 	^true
 ! !
 
@@ -197,14 +207,12 @@ assignValues: block
 	block parameters do: [:parameter | active at: parameter binding put: parameter].
 	end := block steps size + 1.
 	term := block terminator.
-	term first == #branch ifTrue: [term fourth root useAt: end. term fifth root useAt: end].
+	block terminatorInputsDo: [:value | value root useAt: end].
+	block edgeInputsDo: [:value | value root useAt: end].
 	(term first == #return and: [term second notNil]) ifTrue: [
-		term second root useAt: end.
 		preferences at: term second root put: '%rax'].
 	block edges do: [:edge |
-		edge writes do: [:write | write second root useAt: end].
 		edge arguments with: edge target parameters do: [:value :parameter |
-			value root useAt: end.
 			preferences at: value root ifAbsentPut: [parameter binding]]].
 	block steps size to: 1 by: -1 do: [:i |
 		| step |
@@ -215,6 +223,16 @@ assignValues: block
 	block steps doWithIndex: [:step :i |
 		(self needed: step) ifTrue: [
 			(self assign: step at: i active: active prefer: preferences fixed: fixed) ifFalse: [^false]]].
+	term first == #maskBranch ifTrue: [^self admitsMaskTail: term fourth root in: block active: active end: end].
+	^true
+!
+admitsMaskTail: source in: block active: active end: end
+	"Selection replaces the last allocating step with a flag use. Keep
+	 the original admission: the AND needed one temporary, possibly its
+	 own input if that input did not also leave on an edge."
+	(registers anySatisfy: [:reg | self canUse: reg at: end - 1 active: active excluding: nil]) ifTrue: [^true].
+	(registers includes: source binding) ifFalse: [^false].
+	block edgeInputsDo: [:value | value root == source ifTrue: [^false]].
 	^true
 !
 constrainFixed: block

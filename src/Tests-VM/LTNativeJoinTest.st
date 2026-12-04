@@ -73,6 +73,16 @@ commonInteger: left with: right
 !
 expressionConditionFor: operator signed: signed reversed: reversed
 	^'e'
+!
+mask: value bits: bits
+	^CBinary operator: '&' left: value right: (self number: bits) type: word
+!
+guard: value prefix: prefix result: result
+	^self body: (prefix , {
+		CIf condition: value then: (self body: {self set: x to: (self wordAt: left). self goto: 'merge'}) else: nil.
+		self set: x to: (self wordAt: right).
+		CLabel name: 'merge'.
+		self return: result})
 ! !
 
 !LTNativeJoinTest methodsFor: 'tests'!
@@ -144,6 +154,65 @@ testMalformedIndirectReadRemainsLegacyEvenIfUnused
 		self return: x}).
 	self assert: graph notNil.
 	self assert: (graph blocks anySatisfy: [:block | block legacy == badStmt])
+!
+testByteMaskBecomesOnlyATerminatorUse
+	| input isZero graph block term original |
+	input := self local: 'input' type: word at: '%r8'.
+	isZero := CBinary operator: '==' left: (self mask: input bits: 255) right: (self number: 0) type: bool.
+	graph := self plan: (self guard: isZero prefix: #() result: x).
+	self assert: graph notNil.
+	block := graph blocks first.
+	term := block terminator.
+	self assert: term first equals: #maskBranch.
+	self assert: term second equals: 'e'.
+	self assert: term third equals: 255.
+	self assert: term fourth binding equals: '%r8'.
+	self assert: term fourth last equals: block steps size + 1.
+	original := block steps detect: [:step | step opcode == #binary].
+	self assert: original binding isNil
+!
+testMaskUsedThroughJoinParameterIsNotSelected
+	| input graph sum block original |
+	input := self local: 'input' type: word at: '%r9'.
+	sum := CBinary operator: '+' left: x right: tmp type: word.
+	graph := self plan: (self guard: tmp prefix: {self set: tmp to: (self mask: input bits: 7)} result: sum).
+	self assert: graph notNil.
+	block := graph blocks first.
+	self assert: block terminator first equals: #branch.
+	original := block terminator fourth root.
+	self assert: original opcode equals: #binary.
+	self assert: (block edges allSatisfy: [:edge | edge arguments anySatisfy: [:value | value root == original]])
+!
+testMaskUsedForCanonicalWriteIsNotSelected
+	| block input mask value zero alias edge |
+	block := LTNativeJoinBlock new.
+	input := LTNativeJoinValue op: #fixed type: word inputs: #() detail: '%r8'.
+	mask := LTNativeJoinValue op: #constant type: word inputs: #() detail: 7.
+	value := LTNativeJoinValue op: #binary type: word inputs: {input. mask} detail: '&'.
+	alias := LTNativeJoinValue op: #alias type: word inputs: {value} detail: nil.
+	alias alias: value.
+	zero := LTNativeJoinValue op: #constant type: word inputs: #() detail: 0.
+	block steps addAll: {input. mask. value. alias. zero}.
+	block terminator: {#branch. 'ne'. word. alias. zero}.
+	edge := LTNativeJoinEdge from: block to: LTNativeJoinBlock new.
+	edge arguments: #().
+	edge writes add: {'-8(%rbp)'. alias}.
+	block edges add: edge.
+	LTNativeJoinX64Selection new selectMaskBranch: block.
+	self assert: block terminator first equals: #branch
+!
+testMaskOutsideByteAndTailRemainsUnselected
+	| input graph overwritten |
+	input := self local: 'input' type: word at: '%r9'.
+	graph := self plan: (self guard: (self mask: input bits: 256) prefix: #() result: x).
+	self assert: graph notNil.
+	self assert: graph blocks first terminator first equals: #branch.
+	overwritten := self local: 'other' type: word at: '%rcx'.
+	graph := self plan: (self guard: tmp prefix: {
+		self set: tmp to: (self mask: input bits: 7).
+		self set: overwritten to: (self number: 3)} result: x).
+	self assert: graph notNil.
+	self assert: graph blocks first terminator first equals: #branch
 ! !
 
 !LTNativeJoinTest methodsFor: 'tests'!
