@@ -1,5 +1,5 @@
 Object subclass: #LTNativeFunction
-	instanceVariableNames: 'module function stream prefix labelCounter returnLabel breakLabel entryGuard types locations parameters incomingLocations weights addressed staticTables hasCalls savedRegisters localBytes frameBytes temporaryBytes maximumTemporaryBytes callerHomes callerSites callerSlots stackForwarding reachability'
+	instanceVariableNames: 'module function stream prefix labelCounter returnLabel breakLabel entryGuard types locations parameters incomingLocations weights addressed staticTables hasCalls savedRegisters localBytes frameBytes temporaryBytes maximumTemporaryBytes callerHomes callerSites callerSlots stackForwarding reachability joinLowering'
 	classVariableNames: ''
 	package: 'VM-Translator'!
 
@@ -12,7 +12,7 @@ generate: aTCFunction on: aModuleEmitter
 
 !LTNativeFunction methodsFor: 'generating'!
 generate: aTCFunction on: aModuleEmitter
-	| assembly optimizer translated names bodyEnd bodyReachability |
+	| assembly optimizer translated names bodyEnd bodyReachability body |
 	module := aModuleEmitter.
 	function := aTCFunction function.
 	module validateSymbol: function cName.
@@ -34,7 +34,10 @@ generate: aTCFunction on: aModuleEmitter
 	self prepareStackForwarding.
 	stream := WriteStream on: String new.
 	reachability := LTNativeReachability new.
-	self statement: (self extractEntryGuardFrom: translated).
+	body := self extractEntryGuardFrom: translated.
+	self prepareJoinPlanning: body.
+	self statement: body.
+	joinLowering := nil.
 	temporaryBytes = 0 ifFalse: [self error: 'unbalanced expression stack'].
 	self finalizeFrame.
 	self epilogue.

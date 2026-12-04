@@ -62,7 +62,7 @@ test-native-selfhost:
 
 test-native-lowtalk: fresh-image
 	python3 tests/vm/native_code_size_test.py
-	tests/st_suite.sh "$(OUT)/samaltak.image" -- LTNativeAllocationTest LTNativeConstantPropagationTest LTNativeStackForwardingTest LTNativeLocalForwardingTest LTNativeLoopOptimizerTest LTNativeInlineExitsTest LTNativeControlTest
+	tests/st_suite.sh "$(OUT)/samaltak.image" -- LTNativeAllocationTest LTNativeConstantPropagationTest LTNativeStackForwardingTest LTNativeLocalForwardingTest LTNativeLoopOptimizerTest LTNativeInlineExitsTest LTNativeControlTest LTNativeJoinTest
 	CC="$(CC)" tests/vm/lowtalk_native_allocation_test.sh "$(OUT)/samaltak.image" "$(VM)"
 	CC="$(CC)" python3 tests/vm/native_lowtalk_test.py "$(OUT)/samaltak.image" "$(VM)"
 	CC="$(CC)" python3 tests/vm/native_lowtalk_recursion_test.py "$(OUT)/samaltak.image" "$(VM)"

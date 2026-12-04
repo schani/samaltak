@@ -1,6 +1,6 @@
 !LTNativeFunction methodsFor: 'statements'!
 statement: aNode
-	(aNode isKindOf: CBlock) ifTrue: [^aNode statements do: [:s | self statement: s]].
+	(aNode isKindOf: CBlock) ifTrue: [^self joinStatements: aNode statements].
 	(aNode isKindOf: CExprStatement) ifTrue: [^self effectExpression: aNode expression].
 	(aNode isKindOf: CIf) ifTrue: [^self ifStatement: aNode].
 	(aNode isKindOf: CWhile) ifTrue: [^self whileStatement: aNode].
