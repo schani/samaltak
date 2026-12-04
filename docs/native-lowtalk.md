@@ -6,6 +6,8 @@ Lowtalk's native backend emits GNU assembly for x86-64 Linux. The existing C bac
 
 Both backends use `VMTranslator` to assign symbols, infer signatures and lower Lowtalk to typed trees. The native backend turns those trees into assembly, including ELF function and data symbols. GNU `as` assembles an ELF relocatable object. No generated C or C compiler is used in this translation step.
 
+Within bounded regions of the typed control-flow graph, direct branches pass scalar values in registers. Predecessors can produce different values in the same register. Computed entries and transfers to unmodeled code use the ordinary local homes; the rest of the function still uses native lowering.
+
 ## Compile a module
 
 With Python 3, GNU binutils and the usual VM build tools, build the bootstrap VM and development image from the repository root. Then translate the [sample](../src/Tests-VM/LowtalkSample.st):
@@ -71,20 +73,20 @@ CC=gcc python3 tests/vm/native_lowtalk_test.py build/samaltak.image vm/build/sam
 CC=gcc python3 tests/vm/native_lowtalk_byte_search_test.py build/samaltak.image vm/build/samaltak --size-only
 ```
 
-The native builds below used a source archive of `55cc311`. Benchmarks ran on AMD EPYC 7B13 against GCC 12.2.0. Percent changes use the ratio of medians, not paired deltas.
+The native builds below used a source archive of `0561b6d`. Benchmarks ran on AMD EPYC 7B13 against GCC 12.2.0. Percent changes use the ratio of medians, not paired deltas.
 
-Both module runs used 11 alternating pairs on CPU 0 with C `-O2`. Eight of eight workloads passed the first run; seven passed the second. Only scalar hit missed, at +7.0% in run 2.
+Both module runs used 11 alternating pairs on CPU 0 with C `-O2`. Six of eight workloads passed the first run; seven passed the second. Scalar hit missed twice and false candidates missed once. Both native module objects and their benchmark libraries are byte-identical to the `55cc311` builds.
 
 | Workload | Native CPU time vs C, run 1 | Run 2 |
 | --- | ---: | ---: |
-| mix | -0.1% | -0.1% |
-| partition | +2.4% | +2.2% |
-| tree | +1.7% | +1.6% |
-| `ByteSearch` scalar hit | +4.6% | +7.0% |
-| vector tail hit | +4.2% | +3.8% |
-| long miss | -17.8% | -17.3% |
-| false candidates | +4.6% | +4.2% |
-| short middle | -29.0% | -29.1% |
+| mix | +0.2% | +0.3% |
+| partition | +2.2% | +2.1% |
+| tree | +2.2% | +4.3% |
+| `ByteSearch` scalar hit | +9.0% | +6.0% |
+| vector tail hit | +3.8% | +4.2% |
+| long miss | -18.3% | -17.9% |
+| false candidates | +6.7% | -3.8% |
+| short middle | -25.4% | -26.8% |
 
 ### Whole-VM comparison
 
@@ -104,11 +106,11 @@ The full headless comparison (not mixed) used five alternating pairs per mode on
 
 | Mode (native CPU time vs C) | Warm Storage | Warm Richards | Cold methods | Whole process |
 | --- | ---: | ---: | ---: | ---: |
-| Interpreter | +74.3% | +47.9% | +56.0% | +55.7% |
-| Baseline JIT | +0.4% | -1.4% | +79.2% | +24.4% |
-| Eager optimizing JIT | +3.6% | +2.6% | +60.3% | +48.7% |
+| Interpreter | +60.2% | +45.2% | +45.4% | +47.8% |
+| Baseline JIT | +1.0% | -1.5% | +80.1% | +25.2% |
+| Eager optimizing JIT | +5.9% | +6.5% | +72.6% | +51.3% |
 
-All four warm JIT phases passed. All three interpreter phases and both cold JIT phases exceeded +5%.
+Only the two warm baseline-JIT phases passed. Separate interleaved 11-pair comparisons on CPUs 0 and 1 used a frozen image to compare this ELF with native `55cc311`: interpreter Storage used 5.1% and 5.0% less CPU, Richards 4.9% and 6.9% less. Eager cold compilation used 6.4% and 1.6% more. These native-to-native comparisons do not establish parity with GCC.
 
 ### Code-size metric
 
@@ -119,10 +121,10 @@ python3 vm/tests/bench/native-headless.py --size-only vm/build/headless-c/samalt
 python3 tests/vm/native_code_size_test.py
 ```
 
-Size for native compiler `55cc311` against GCC 12.2.0 (bytes, GCC / native):
+Size for native compiler `0561b6d` against GCC 12.2.0 (bytes, GCC / native):
 
 | Comparison | Executable sections | Change | Size gate | `.text` | Stripped file |
 | --- | ---: | ---: | --- | ---: | ---: |
 | Kernels object | 2,932 / 3,330 | +13.57% | Pass | 2,932 / 3,330 | 3,880 / 3,824 |
 | ByteSearch object | 880 / 966 | +9.77% | Pass | 880 / 966 | 1,664 / 1,464 |
-| Headless VM | 1,300,904 / 1,414,483 | +8.73% | Pass | 1,299,776 / 1,413,315 | 1,411,296 / 1,472,520 |
+| Headless VM | 1,300,904 / 1,420,451 | +9.19% | Pass | 1,299,776 / 1,419,283 | 1,411,296 / 1,476,616 |
