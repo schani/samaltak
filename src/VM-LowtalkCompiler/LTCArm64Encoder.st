@@ -148,9 +148,9 @@ peepholePass
 	| nBlocks fwdOps liveOutMasks |
 	nBlocks := blocks size.
 	fwdOps := IdentitySet withAll: #(
-		#mov #movz #movn #addImm #subImm #add #sub #addShift #subShift
-		#mul #sdiv #udiv #and #orr #orn #eor #andImm #orrImm #eorImm
-		#lslImm #lsrImm #asrImm #rorImm #lslv #lsrv #asrv #madd #msub
+		#mov #movz #movn #addImm #subImm #add #sub #addShift #subShift #addExt #subExt
+		#mul #sdiv #udiv #and #orr #orrShift #orn #eor #andImm #orrImm #eorImm
+		#lslImm #lsrImm #asrImm #rorImm #ubfx #lslv #lsrv #asrv #madd #msub
 		#uxtb #uxth #sxtb #sxth #sxtw #cset #csel
 		#ldrImm #ldur #ldrIdx #addLo #ldrGotLo).
 	"Stage 1: intra-block copy propagation."
@@ -160,7 +160,7 @@ peepholePass
 		blk instructions: (self peepholeCopyProp: blk instructions)].
 	"Stage 2: exact 31-bit physical GPR liveOut bitmasks across all blocks."
 	liveOutMasks := self computeGPRLiveOutMasks.
-	"Stage 3: dead-move elimination, def forwarding, and addressing/pageoff fusions."
+	"Stage 3: dead-move elimination, def forwarding, and addressing/pageoff/pair fusions."
 	1 to: nBlocks do: [:bi |
 		| blk nextBlk insts outMask |
 		blk := blocks at: bi.
@@ -170,6 +170,7 @@ peepholePass
 		insts := self peepholeDeadMovesAndForward: insts fwdOps: fwdOps liveOut: outMask.
 		insts := self peepholeFusePatterns: insts nextBlock: nextBlk liveOut: outMask.
 		insts := self peepholeFusePatterns: insts nextBlock: nextBlk liveOut: outMask.
+		insts := self peepholePairMemOps: insts.
 		blk instructions: insts].
 	"Stage 4: thread jump-only trampoline blocks and strip newly exposed fallthrough branches."
 	self threadEmptyBranchBlocks
@@ -274,7 +275,7 @@ peepholeCopyProp: insts
 										ifFalse: [copyOf at: rd + 1 put: (physRegs at: rs + 1)]]]]]
 			ifFalse: [
 				"Rewrite GPR uses from copyOf when safe."
-				(op ~~ #bl and: [op ~~ #blr and: [op ~~ #ret and: [op ~~ #ldrPost and: [op ~~ #strPre and: [op ~~ #movk and: [op ~~ #atomicXchgLoop and: [op ~~ #fillWords]]]]]]]) ifTrue: [
+				(op ~~ #bl and: [op ~~ #blr and: [op ~~ #ret and: [op ~~ #ldrPost and: [op ~~ #strPre and: [op ~~ #strPost and: [op ~~ #movk and: [op ~~ #atomicXchgLoop and: [op ~~ #fillWords]]]]]]]]) ifTrue: [
 					| uses |
 					uses := inst uses.
 					1 to: uses size do: [:ui |
@@ -471,6 +472,16 @@ peepholeFusePatterns: insts nextBlock: nextBlk liveOut: outMask
 				out add: (LTCMInst op: #andsImm defs: cur defs uses: cur uses imm: cur imm aux: cur aux).
 				fused := true.
 				i := i + 2]].
+		"1e. Fuse single-bit tstImm rn, #(1<<bit) (imms=0) + b.eq/b.ne -> tbz/tbnz."
+		(fused not and: [next notNil and: [cur op == #tstImm and: [next op == #bcond and: [
+			(next imm == #eq or: [next imm == #ne]) and: [(cur imm at: 3) = 0]]]]]) ifTrue: [
+			| is64 immr bit |
+			is64 := cur aux == #x.
+			immr := cur imm at: 2.
+			bit := is64 ifTrue: [(64 - immr) bitAnd: 63] ifFalse: [(32 - immr) bitAnd: 31].
+			out add: (LTCMInst op: (next imm == #eq ifTrue: [#tbz] ifFalse: [#tbnz]) defs: #() uses: cur uses imm: bit aux: next aux).
+			fused := true.
+			i := i + 2].
 		"2a. 3-inst post-index load fusion: mov rTmp, rBase; add/sub rBase, rBase, #d; ldr rt, [rTmp, #0] -> ldr rt, [rBase], #d"
 		(fused not and: [third notNil and: [
 			cur op == #mov and: [cur aux == #x and: [
@@ -608,12 +619,28 @@ peepholeFusePatterns: insts nextBlock: nextBlk liveOut: outMask
 				out add: (LTCMInst op: #strPre defs: {cur defs first} uses: {rtV. cur defs first} imm: delta aux: next aux).
 				fused := true.
 				i := i + 2]].
-		"5b. Adjacent 64-bit and 32-bit GPR load/store pair fusion -> ldpImm / stpImm."
-		(fused not and: [next notNil and: [(cur op == #strImm and: [next op == #strImm]) or: [cur op == #ldrImm and: [next op == #ldrImm]]]]) ifTrue: [
-			| pairInst |
-			pairInst := self tryFuseMemPair: cur with: next.
-			pairInst notNil ifTrue: [
-				out add: pairInst.
+		"5b. 2-inst pre-index store fusion: strImm/stur rt, [rn, #delta] + addImm/subImm rn, rn, #delta -> strPre rt, [rn, #delta]"
+		(fused not and: [next notNil and: [(cur op == #strImm or: [cur op == #stur]) and: [
+			(next op == #addImm or: [next op == #subImm]) and: [(next aux at: 1) == #x and: [(next aux at: 2) = 0]]]]]) ifTrue: [
+			| rn rtV delta |
+			rn := (cur uses at: 2) physReg.
+			rtV := cur uses first.
+			delta := next op == #addImm ifTrue: [next imm] ifFalse: [next imm negated].
+			(rn < 31 and: [delta = cur imm and: [delta ~= 0 and: [delta >= -256 and: [delta <= 255 and: [
+				next defs first physReg = rn and: [next uses first physReg = rn and: [rtV isGPR not or: [rtV physReg ~= rn]]]]]]]]) ifTrue: [
+				out add: (LTCMInst op: #strPre defs: {next defs first} uses: {rtV. next defs first} imm: delta aux: cur aux).
+				fused := true.
+				i := i + 2]].
+		"5c. 2-inst post-index store fusion: strImm rt, [rn, #0] + addImm/subImm rn, rn, #delta -> strPost rt, [rn], #delta"
+		(fused not and: [next notNil and: [cur op == #strImm and: [cur imm = 0 and: [
+			(next op == #addImm or: [next op == #subImm]) and: [(next aux at: 1) == #x and: [(next aux at: 2) = 0]]]]]]) ifTrue: [
+			| rn rtV delta |
+			rn := (cur uses at: 2) physReg.
+			rtV := cur uses first.
+			delta := next op == #addImm ifTrue: [next imm] ifFalse: [next imm negated].
+			(rn < 31 and: [delta ~= 0 and: [delta >= -256 and: [delta <= 255 and: [
+				next defs first physReg = rn and: [next uses first physReg = rn and: [rtV isGPR not or: [rtV physReg ~= rn]]]]]]]) ifTrue: [
+				out add: (LTCMInst op: #strPost defs: {next defs first} uses: {rtV. next defs first} imm: delta aux: cur aux).
 				fused := true.
 				i := i + 2]].
 		"6. Drop redundant uxtb/uxth/mov-w immediately after an op that already zero-extended the same register."
@@ -646,32 +673,146 @@ peepholeFusePatterns: insts nextBlock: nextBlk liveOut: outMask
 							prev aux: #u32.
 							fused := true.
 							i := i + 1]]].
-			"Fuse signed subword load + 64-bit sxtb/sxth/sxtw into 64-bit LDRSB/LDRSH/LDRSW Xt."
-			(fused not and: [(#(#sxtb #sxth #sxtw) includes: cur op) and: [cur aux == #x and: [cur defs first physReg = cur uses first physReg]]]) ifTrue: [
-				| needType newType |
-				needType := cur op == #sxtb ifTrue: [#i8] ifFalse: [cur op == #sxth ifTrue: [#i16] ifFalse: [#i32]].
-				newType := cur op == #sxtb ifTrue: [#i8s64] ifFalse: [cur op == #sxth ifTrue: [#i16s64] ifFalse: [#i32s64]].
-				((#(#ldrImm #ldur #ldrPost #ldrPageoff) includes: prev op) and: [
-					prev defs first physReg = cur defs first physReg and: [
-					prev aux == needType or: [needType == #i32 and: [prev aux == #u32]]]]) ifTrue: [
-					prev aux: newType.
-					fused := true.
-					i := i + 1]]].
+			"Fuse subword/word load + sxtb/sxth/sxtw (#w or #x) into LDRSB/LDRSH/LDRSW."
+			(fused not and: [(#(#sxtb #sxth #sxtw) includes: cur op) and: [cur defs first physReg = cur uses first physReg]]) ifTrue: [
+				| is64Ext prevType newType matched |
+				is64Ext := cur aux == #x.
+				((#(#ldrImm #ldur #ldrPost #ldrPageoff #ldrIdx) includes: prev op) and: [
+					prev defs first physReg = cur defs first physReg]) ifTrue: [
+					prevType := prev op == #ldrIdx ifTrue: [prev aux at: 1] ifFalse: [prev aux].
+					matched := false.
+					newType := nil.
+					(cur op == #sxtb and: [#(#u8 #i8 #bool) includes: prevType]) ifTrue: [
+						matched := true.
+						newType := is64Ext ifTrue: [#i8s64] ifFalse: [#i8]].
+					(cur op == #sxth and: [#(#u16 #i16) includes: prevType]) ifTrue: [
+						matched := true.
+						newType := is64Ext ifTrue: [#i16s64] ifFalse: [#i16]].
+					(cur op == #sxtw and: [is64Ext and: [#(#u32 #i32) includes: prevType]]) ifTrue: [
+						matched := true.
+						newType := #i32s64].
+					matched ifTrue: [
+						prev op == #ldrIdx
+							ifTrue: [prev aux: {newType. prev aux at: 2}]
+							ifFalse: [prev aux: newType].
+						fused := true.
+						i := i + 1]]]].
 		fused ifFalse: [
 			out add: cur.
 			i := i + 1]].
 	^out
 !
+isMemLoadOp: op
+	^#(#ldrImm #ldur #ldrIdx #ldrPost #ldrPageoff #ldpImm #ldrGotLo #ldar) includes: op
+!
+isMemStoreOp: op
+	^#(#strImm #stur #strIdx #strPre #strPost #strPageoff #stpImm #stlr #atomicXchgLoop #fillWords) includes: op
+!
+isBarrierOrControlOp: inst
+	^inst isBranch or: [#(#bl #blr #ret #brk #dmb #atomicXchgLoop #fillWords #mrsCntvct) includes: inst op]
+!
+peepholePairMemOps: insts
+	"Windowed (up to 8 instructions) hazard-checked load/store pair fusion -> ldpImm / stpImm.
+	 Loads hoist partner up to cur; stores sink cur down to partner."
+	| n arr i out |
+	n := insts size.
+	n < 2 ifTrue: [^insts].
+	arr := insts asArray.
+	i := 1.
+	[i < n] whileTrue: [
+		| cur |
+		cur := arr at: i.
+		cur notNil ifTrue: [
+			cur op == #ldrImm ifTrue: [
+				| rn rt1 |
+				rn := cur uses first physReg.
+				rt1 := cur defs first physReg.
+				rt1 ~= rn ifTrue: [
+					| k maxK stopped |
+					k := i + 1.
+					maxK := (i + 8) min: n.
+					stopped := false.
+					[k <= maxK and: [stopped not]] whileTrue: [
+						| cand |
+						cand := arr at: k.
+						cand notNil ifTrue: [
+							cand op == #ldrImm ifTrue: [
+								| pair |
+								pair := self tryFuseMemPair: cur with: cand.
+								pair notNil ifTrue: [
+									| rt2 hazard |
+									rt2 := cand defs first physReg.
+									hazard := k > (i + 1) and: [rt2 = rn].
+									hazard ifFalse: [
+										i + 1 to: k - 1 do: [:m |
+											| mi |
+											hazard ifFalse: [
+												mi := arr at: m.
+												mi notNil ifTrue: [
+													((mi uses anySatisfy: [:u | u physReg = rt2]) or: [
+														mi defs anySatisfy: [:d | d physReg = rt2]]) ifTrue: [
+														hazard := true]]]]].
+									hazard ifFalse: [
+										arr at: i put: pair.
+										arr at: k put: nil.
+										stopped := true]]].
+							stopped ifFalse: [
+								((self isBarrierOrControlOp: cand) or: [
+									(self isMemStoreOp: cand op) or: [
+									cand defs anySatisfy: [:d | d physReg = rn]]]) ifTrue: [
+									stopped := true]]].
+						k := k + 1]]].
+			cur op == #strImm ifTrue: [
+				| rv1 rn o1 sz1 k maxK stopped |
+				rv1 := cur uses first physReg.
+				rn := (cur uses at: 2) physReg.
+				o1 := cur imm.
+				sz1 := (#(#u32 #i32) includes: cur aux) ifTrue: [4] ifFalse: [8].
+				k := i + 1.
+				maxK := (i + 8) min: n.
+				stopped := false.
+				[k <= maxK and: [stopped not]] whileTrue: [
+					| cand |
+					cand := arr at: k.
+					cand notNil ifTrue: [
+						cand op == #strImm ifTrue: [
+							| pair |
+							pair := self tryFuseMemPair: cur with: cand.
+							pair notNil ifTrue: [
+								arr at: k put: pair.
+								arr at: i put: nil.
+								stopped := true]].
+						stopped ifFalse: [
+							((self isBarrierOrControlOp: cand) or: [
+								(self isMemLoadOp: cand op) or: [
+								(cand defs anySatisfy: [:d | d physReg = rn or: [rv1 ~= 31 and: [d physReg = rv1]]]) or: [
+								(self isMemStoreOp: cand op) and: [
+									(cand op == #strImm and: [(cand uses at: 2) physReg = rn and: [
+										| o2 sz2 |
+										o2 := cand imm.
+										sz2 := LTCType byteSize: cand aux.
+										(o1 + sz1 <= o2) or: [o2 + sz2 <= o1]]]) not]]]]) ifTrue: [
+								stopped := true]]].
+					k := k + 1]]].
+		i := i + 1].
+	out := OrderedCollection new: n.
+	1 to: n do: [:j |
+		| e |
+		e := arr at: j.
+		e notNil ifTrue: [out add: e]].
+	^out
+!
 tryFuseMemPair: cur with: next
-	"Fuse adjacent 64-bit or 32-bit GPR loads/stores (ascending or descending) into ldpImm / stpImm."
-	| is64 is32 step maxOff mask auxSym base1 base2 o1 o2 |
+	"Fuse adjacent-offset 64-bit GPR, 32-bit GPR, or f64 loads/stores (ascending or descending) into ldpImm / stpImm."
+	| is64 is32 isF64 step maxOff mask auxSym base1 base2 o1 o2 |
 	is64 := (#(#u64 #i64 #ptr) includes: cur aux) and: [#(#u64 #i64 #ptr) includes: next aux].
 	is32 := is64 not and: [(#(#u32 #i32) includes: cur aux) and: [#(#u32 #i32) includes: next aux]].
-	(is64 or: [is32]) ifFalse: [^nil].
-	step := is64 ifTrue: [8] ifFalse: [4].
-	maxOff := is64 ifTrue: [504] ifFalse: [252].
+	isF64 := is64 not and: [is32 not and: [cur aux == #f64 and: [next aux == #f64]]].
+	(is64 or: [is32 or: [isF64]]) ifFalse: [^nil].
+	step := is32 ifTrue: [4] ifFalse: [8].
+	maxOff := is32 ifTrue: [252] ifFalse: [504].
 	mask := step - 1.
-	auxSym := is64 ifTrue: [#x] ifFalse: [#w].
+	auxSym := isF64 ifTrue: [#d] ifFalse: [is64 ifTrue: [#x] ifFalse: [#w]].
 	o1 := cur imm.
 	o2 := next imm.
 	cur op == #strImm ifTrue: [
@@ -692,14 +833,14 @@ tryFuseMemPair: cur with: next
 		rt1 := cur defs first physReg.
 		rt2 := next defs first physReg.
 		rn := base1 physReg.
-		(rt1 < 31 and: [rt2 < 31 and: [rt1 ~= rt2 and: [rt1 ~= rn]]]) ifTrue: [
+		(rt1 ~= rt2 and: [rt1 ~= rn and: [isF64 or: [rt1 < 31 and: [rt2 < 31]]]]) ifTrue: [
 			^LTCMInst op: #ldpImm defs: {cur defs first. next defs first} uses: {base1} imm: o1 aux: auxSym]].
 	(o1 = (o2 + step) and: [o2 >= 0 and: [o2 <= maxOff and: [(o2 bitAnd: mask) = 0]]]) ifTrue: [
 		| rt1 rt2 rn |
 		rt1 := cur defs first physReg.
 		rt2 := next defs first physReg.
 		rn := base1 physReg.
-		(rt1 < 31 and: [rt2 < 31 and: [rt1 ~= rt2 and: [rt1 ~= rn]]]) ifTrue: [
+		(rt1 ~= rt2 and: [rt1 ~= rn and: [isF64 or: [rt1 < 31 and: [rt2 < 31]]]]) ifTrue: [
 			^LTCMInst op: #ldpImm defs: {next defs first. cur defs first} uses: {base1} imm: o2 aux: auxSym]].
 	^nil
 !
@@ -818,7 +959,7 @@ writes32BitGPR: inst
 		^(inst aux at: 1) == #w ifTrue: [d physReg] ifFalse: [nil]].
 	(#(#fcvtzs #fcvtzu) includes: op) ifTrue: [
 		^(inst aux at: 1) == #w ifTrue: [d physReg] ifFalse: [nil]].
-	(#(#mov #add #sub #addShift #subShift #mul #sdiv #udiv #and #orr #orn #eor #andImm #andsImm #orrImm #eorImm #lslImm #lsrImm #asrImm #rorImm #lslv #lsrv #asrv #madd #msub #csel #rbit #clz #rev16) includes: op) ifTrue: [
+	(#(#mov #add #sub #addShift #subShift #mul #sdiv #udiv #and #orr #orrShift #orn #eor #andImm #andsImm #orrImm #eorImm #lslImm #lsrImm #asrImm #rorImm #ubfx #lslv #lsrv #asrv #madd #msub #csel #rbit #clz #rev16) includes: op) ifTrue: [
 		^inst aux == #w ifTrue: [d physReg] ifFalse: [nil]].
 	^nil
 !
@@ -989,14 +1130,24 @@ encodeInst: inst
 								op == #orr ifTrue: [16r2A000000] ifFalse: [
 									op == #orn ifTrue: [16r2A200000] ifFalse: [16r4A000000]]]]]]]].
 		^self emitWord: ((sf bitShift: 31) bitOr: (base bitOr: ((rm bitShift: 16) bitOr: ((rn bitShift: 5) bitOr: rd))))].
-	(op == #addShift or: [op == #subShift]) ifTrue: [
+	(op == #addShift or: [op == #subShift or: [op == #orrShift]]) ifTrue: [
 		| sf rd rn rm base |
 		sf := self sfOf: inst aux.
 		rd := self gprNum: inst defs first.
 		rn := self gprNum: (inst uses at: 1).
 		rm := self gprNum: (inst uses at: 2).
-		base := op == #addShift ifTrue: [16r0B000000] ifFalse: [16r4B000000].
+		base := op == #addShift ifTrue: [16r0B000000] ifFalse: [
+			op == #subShift ifTrue: [16r4B000000] ifFalse: [16r2A000000]].
 		^self emitWord: ((sf bitShift: 31) bitOr: (base bitOr: ((rm bitShift: 16) bitOr: (((inst imm bitAnd: 63) bitShift: 10) bitOr: ((rn bitShift: 5) bitOr: rd)))))].
+	(op == #addExt or: [op == #subExt]) ifTrue: [
+		| rd rn rm optBits sh base |
+		rd := self gprNum: inst defs first.
+		rn := self gprNum: (inst uses at: 1).
+		rm := self gprNum: (inst uses at: 2).
+		optBits := inst aux == #uxtw ifTrue: [2] ifFalse: [6].
+		sh := inst imm bitAnd: 7.
+		base := op == #addExt ifTrue: [16r8B200000] ifFalse: [16rCB200000].
+		^self emitWord: (base bitOr: ((rm bitShift: 16) bitOr: ((optBits bitShift: 13) bitOr: ((sh bitShift: 10) bitOr: ((rn bitShift: 5) bitOr: rd)))))].
 	op == #cmp ifTrue: [
 		| sf rn rm |
 		sf := self sfOf: inst aux.
@@ -1061,6 +1212,15 @@ encodeInst: inst
 		rn := self gprNum: inst uses first.
 		base := is64 ifTrue: [16r93C00000] ifFalse: [16r13800000].
 		^self emitWord: (base bitOr: ((rn bitShift: 16) bitOr: ((s bitShift: 10) bitOr: ((rn bitShift: 5) bitOr: rd))))].
+	op == #ubfx ifTrue: [
+		| is64 immr imms rd rn base |
+		is64 := inst aux == #x.
+		immr := inst imm at: 1.
+		imms := inst imm at: 2.
+		rd := self gprNum: inst defs first.
+		rn := self gprNum: inst uses first.
+		base := is64 ifTrue: [16rD3400000] ifFalse: [16r53000000].
+		^self emitWord: (base bitOr: ((immr bitShift: 16) bitOr: ((imms bitShift: 10) bitOr: ((rn bitShift: 5) bitOr: rd))))].
 	(#(#uxtb #uxth #sxtb #sxth #sxtw) includes: op) ifTrue: [
 		| rd rn base |
 		rd := self gprNum: inst defs first.
@@ -1123,7 +1283,7 @@ encodeInst: inst
 		^self emitWord: ((sf bitShift: 31) bitOr: (16r1A9F07E0 bitOr: ((cc bitShift: 12) bitOr: rd)))].
 
 	"Memory loads & stores"
-	(op == #ldrImm or: [op == #strImm or: [op == #ldur or: [op == #stur or: [op == #ldrPost or: [op == #strPre or: [op == #ldrPageoff or: [op == #strPageoff]]]]]]]) ifTrue: [
+	(op == #ldrImm or: [op == #strImm or: [op == #ldur or: [op == #stur or: [op == #ldrPost or: [op == #strPre or: [op == #strPost or: [op == #ldrPageoff or: [op == #strPageoff]]]]]]]]) ifTrue: [
 		^self encodeMemImm: inst].
 	(op == #ldrIdx or: [op == #strIdx]) ifTrue: [
 		^self encodeMemIdx: inst].
@@ -1173,10 +1333,10 @@ encodeFillWords: inst
 memBaseOpForType: t isLoad: isLoad
 	t == #u8 ifTrue: [^isLoad ifTrue: [16r39400000] ifFalse: [16r39000000]].
 	t == #bool ifTrue: [^isLoad ifTrue: [16r39400000] ifFalse: [16r39000000]].
-	t == #i8 ifTrue: [^isLoad ifTrue: [16r39C00000] ifFalse: [16r39000000]].
+	t == #i8 ifTrue: [^isLoad ifTrue: [16r39800000] ifFalse: [16r39000000]].
 	t == #i8s64 ifTrue: [^16r39800000].
 	t == #u16 ifTrue: [^isLoad ifTrue: [16r79400000] ifFalse: [16r79000000]].
-	t == #i16 ifTrue: [^isLoad ifTrue: [16r79C00000] ifFalse: [16r79000000]].
+	t == #i16 ifTrue: [^isLoad ifTrue: [16r79800000] ifFalse: [16r79000000]].
 	t == #i16s64 ifTrue: [^16r79800000].
 	(t == #u32 or: [t == #i32]) ifTrue: [^isLoad ifTrue: [16rB9400000] ifFalse: [16rB9000000]].
 	t == #i32s64 ifTrue: [^16rB9800000].
@@ -1209,7 +1369,7 @@ encodeMemImm: inst
 		^self emitWord: (baseOp bitOr: ((((inst imm // sz) bitAnd: 16rFFF) bitShift: 10) bitOr: ((rn bitShift: 5) bitOr: rt)))].
 	(op == #ldur or: [op == #stur]) ifTrue: [
 		^self emitWord: ((baseOp - 16r01000000) bitOr: (((inst imm bitAnd: 16r1FF) bitShift: 12) bitOr: ((rn bitShift: 5) bitOr: rt)))].
-	op == #ldrPost ifTrue: [
+	(op == #ldrPost or: [op == #strPost]) ifTrue: [
 		^self emitWord: ((baseOp - 16r01000000) bitOr: (16r400 bitOr: (((inst imm bitAnd: 16r1FF) bitShift: 12) bitOr: ((rn bitShift: 5) bitOr: rt))))].
 	"strPre"
 	^self emitWord: ((baseOp - 16r01000000) bitOr: (16rC00 bitOr: (((inst imm bitAnd: 16r1FF) bitShift: 12) bitOr: ((rn bitShift: 5) bitOr: rt))))

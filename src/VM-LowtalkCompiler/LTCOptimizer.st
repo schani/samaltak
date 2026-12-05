@@ -66,6 +66,7 @@ optimizeFunction: fn
 	fn blocks isEmpty ifTrue: [^self].
 	self resolveAllOperands: fn.
 	self removeUnreachableBlocks: fn.
+	self promoteScalarAllocas: fn.
 	self simplifyInstructions: fn.
 	self localForwarding: fn.
 	self deadCodeElimination: fn.
@@ -87,6 +88,9 @@ optimizeFunction: fn
 	self deadCodeElimination: fn.
 	self recognizeWordFillLoops: fn.
 	self mergeIdenticalColdBlocks: fn.
+	(self tailDuplicateComputedGoto: fn) ifTrue: [
+		self localForwarding: fn.
+		self deadCodeElimination: fn].
 	self sinkPinnedWrites: fn.
 	self computeDominators: fn.
 	self computeLoopDepths: fn.
@@ -152,27 +156,33 @@ functionHasCall: fn
 	^false
 !
 inlineSmallFunctions
-	| callCounts addrTaken smallSet singleSet hotMediumSet |
+	| callCounts callerFuncs addrTaken smallSet singleSet singleCallerFuncSet hotMediumSet |
 	callCounts := Dictionary new.
+	callerFuncs := Dictionary new.
 	module functions do: [:fn |
 		fn blocks do: [:b |
 			b instructions do: [:inst |
 				inst op == #call ifTrue: [
 					| target |
 					target := inst aux at: 1.
-					callCounts at: target put: (callCounts at: target ifAbsent: [0]) + 1]]]].
+					callCounts at: target put: (callCounts at: target ifAbsent: [0]) + 1.
+					(callerFuncs at: target ifAbsentPut: [Set new]) add: fn name]]]].
 	addrTaken := self computeAddrTakenFunctions.
 	smallSet := IdentitySet new.
 	singleSet := IdentitySet new.
+	singleCallerFuncSet := IdentitySet new.
 	hotMediumSet := IdentitySet new.
 	module functions do: [:fn |
-		| c isSingle hasLoop hasNR sz |
+		| c isSingle isSingleCallerFunc hasLoop hasNR sz |
 		c := callCounts at: fn name ifAbsent: [0].
 		isSingle := c = 1 and: [fn isStatic and: [fn isExport not and: [(addrTaken includes: fn name) not]]].
+		isSingleCallerFunc := c > 0 and: [c <= 4 and: [fn isStatic and: [fn isExport not and: [(addrTaken includes: fn name) not and: [(callerFuncs at: fn name) size = 1]]]]].
 		hasLoop := self functionHasLoop: fn.
 		hasNR := self functionHasNoReturnCall: fn.
-		(self canBeInlined: fn callCount: c isSingleStatic: isSingle hasLoop: hasLoop hasNoReturn: hasNR) ifTrue: [
+		(self canBeInlined: fn callCount: c isSingleStatic: isSingle isSingleCallerFunc: isSingleCallerFunc hasLoop: hasLoop hasNoReturn: hasNR) ifTrue: [
 			sz := fn instructionCount.
+			(isSingleCallerFunc and: [isSingle not and: [sz <= 180]]) ifTrue: [
+				singleCallerFuncSet add: fn].
 			isSingle
 				ifTrue: [singleSet add: fn]
 				ifFalse: [
@@ -182,15 +192,34 @@ inlineSmallFunctions
 	"Round 1: inline tiny & size-budgeted small helpers (<= 35 insts, no loops) first."
 	smallSet notEmpty ifTrue: [
 		module functions do: [:caller |
-			self inlineInto: caller candidates: smallSet singleStatic: singleSet maxCalleeSize: 38]].
-	"Round 2: inline single-caller static functions (zero net code size) + hot helpers into targeted callers."
+			self inlineInto: caller candidates: smallSet singleStatic: singleSet singleCallerFunc: singleCallerFuncSet maxCalleeSize: 38]].
+	"Round 2a/2b: inline single-caller static + hot helpers into outer callers first while medium callees remain compact (up to 3 levels in PGO mode)."
 	hotMediumSet addAll: singleSet.
 	hotMediumSet addAll: smallSet.
 	hotMediumSet notEmpty ifTrue: [
-		module functions do: [:caller |
-			self inlineInto: caller candidates: hotMediumSet singleStatic: singleSet maxCalleeSize: 450]]
+		| maxPasses pass anyChanged |
+		maxPasses := module profileData notNil ifTrue: [3] ifFalse: [1].
+		pass := 0.
+		anyChanged := true.
+		[anyChanged and: [pass < maxPasses]] whileTrue: [
+			anyChanged := false.
+			pass := pass + 1.
+			module functions do: [:caller |
+				(hotMediumSet includes: caller) ifFalse: [
+					(self inlineInto: caller candidates: hotMediumSet singleStatic: singleSet singleCallerFunc: singleCallerFuncSet maxCalleeSize: 450)
+						ifTrue: [anyChanged := true]]]].
+		"Round 2c/2d: inline helpers into hotMediumSet functions themselves (up to 3 levels in PGO mode)."
+		pass := 0.
+		anyChanged := true.
+		[anyChanged and: [pass < maxPasses]] whileTrue: [
+			anyChanged := false.
+			pass := pass + 1.
+			module functions do: [:caller |
+				(hotMediumSet includes: caller) ifTrue: [
+					(self inlineInto: caller candidates: hotMediumSet singleStatic: singleSet singleCallerFunc: singleCallerFuncSet maxCalleeSize: 450)
+						ifTrue: [anyChanged := true]]]]]
 !
-canBeInlined: fn callCount: count isSingleStatic: isSingle hasLoop: hasLoop hasNoReturn: hasNR
+canBeInlined: fn callCount: count isSingleStatic: isSingle isSingleCallerFunc: isSingleCallerFunc hasLoop: hasLoop hasNoReturn: hasNR
 	| sz name prof |
 	fn blocks isEmpty ifTrue: [^false].
 	fn hasComputedGoto ifTrue: [^false].
@@ -206,12 +235,13 @@ canBeInlined: fn callCount: count isSingleStatic: isSingle hasLoop: hasLoop hasN
 	sz := fn instructionCount.
 	"Single-caller static non-address-taken functions shrink code size when their dead copy is eliminated."
 	(isSingle and: [sz <= 450]) ifTrue: [^true].
-	"Profile-guided mode: allow hot callees up to 220 insts to be selectively inlined at hot sites."
+	"Profile-guided mode: allow hot callees to be selectively inlined at hot sites."
 	prof := module profileData.
 	prof notNil ifTrue: [
 		| entryCnt |
 		entryCnt := prof entryCountFor: name.
-		(entryCnt >= prof hotThreshold and: [sz <= 220 and: [hasNR not or: [count <= 4]]]) ifTrue: [^true].
+		(isSingleCallerFunc and: [entryCnt >= prof hotThreshold and: [sz <= 400]]) ifTrue: [^true].
+		(entryCnt >= prof hotThreshold and: [sz <= 280 and: [hasNR not or: [count <= 4]]]) ifTrue: [^true].
 		hasNR ifTrue: [^false].
 		entryCnt = 0 ifTrue: [^sz <= 16 and: [hasLoop not]].
 		(sz <= 24 and: [hasLoop not]) ifTrue: [^true].
@@ -226,10 +256,11 @@ canBeInlined: fn callCount: count isSingleStatic: isSingle hasLoop: hasLoop hasN
 	(sz <= 90 and: [count <= 3]) ifTrue: [^true].
 	^false
 !
-inlineInto: caller candidates: inlineable singleStatic: singleSet maxCalleeSize: calleeLimit
-	| callerSize maxSize hasJT isHugeCaller prof hotThresh changed |
-	caller blocks isEmpty ifTrue: [^self].
+inlineInto: caller candidates: inlineable singleStatic: singleSet singleCallerFunc: singleCallerFuncSet maxCalleeSize: calleeLimit
+	| callerSize callerEntryCnt maxSize hasJT isHugeCaller prof hotThresh changed |
+	caller blocks isEmpty ifTrue: [^false].
 	callerSize := caller instructionCount.
+	callerEntryCnt := caller entryBlock execCount ifNil: [0].
 	hasJT := caller hasComputedGoto or: [caller jumpTables notEmpty].
 	isHugeCaller := callerSize > 2500 and: [hasJT not].
 	prof := module profileData.
@@ -237,7 +268,7 @@ inlineInto: caller candidates: inlineable singleStatic: singleSet maxCalleeSize:
 	maxSize := hasJT
 		ifTrue: [callerSize + 2500]
 		ifFalse: [isHugeCaller ifTrue: [callerSize + 800] ifFalse: [4500]].
-	callerSize >= maxSize ifTrue: [^self].
+	callerSize >= maxSize ifTrue: [^false].
 	changed := false.
 	1 to: caller blocks size do: [:bi |
 		| blk idx |
@@ -249,13 +280,14 @@ inlineInto: caller candidates: inlineable singleStatic: singleSet maxCalleeSize:
 				inst := blk instructions at: idx.
 				(inst op == #call and: [inst replacement isNil])
 					ifTrue: [
-						| callee cSz isSingle allow |
+						| callee cSz isSingle isSingleCallerFunc allow |
 						callee := module functionNamed: (inst aux at: 1).
 						(callee notNil and: [callee ~~ caller and: [(inlineable includes: callee) and: [
 							callee paramTypes size = inst operands size]]])
 							ifTrue: [
 								cSz := callee instructionCount.
 								isSingle := singleSet includes: callee.
+								isSingleCallerFunc := singleCallerFuncSet includes: callee.
 								allow := cSz <= calleeLimit.
 								allow ifTrue: [
 									isSingle
@@ -265,23 +297,32 @@ inlineInto: caller candidates: inlineable singleStatic: singleSet maxCalleeSize:
 										ifFalse: [
 											prof notNil
 												ifTrue: [
-													| siteCount |
+													| siteCount isRelCold |
 													siteCount := blk execCount ifNil: [0].
+													isRelCold := callerEntryCnt > 0 and: [(siteCount * 50) < callerEntryCnt].
 													siteCount = 0
 														ifTrue: [allow := cSz <= 10]
 														ifFalse: [
-															siteCount < hotThresh
-																ifTrue: [allow := blk isCold not and: [isHugeCaller not and: [cSz <= 24]]]
+															isRelCold
+																ifTrue: [allow := cSz <= 16]
 																ifFalse: [
-																	"Hot call site in PGO profile."
-																	hasJT
+																	siteCount < hotThresh
 																		ifTrue: [
-																			allow := cSz <= 65 or: [
-																				cSz <= 140 and: [(self functionHasCall: callee) not and: [(self functionHasLoop: callee) not]]]]
+																			allow := blk isCold not and: [isHugeCaller not and: [
+																				cSz <= 24 or: [isSingleCallerFunc and: [hasJT not and: [cSz <= 240]]]]]]
 																		ifFalse: [
-																			isHugeCaller
-																				ifTrue: [allow := cSz <= 24]
-																				ifFalse: [allow := cSz <= 190]]]]]
+																			"Hot call site in PGO profile."
+																			hasJT
+																				ifTrue: [
+																					allow := cSz <= 65 or: [
+																						cSz <= 140 and: [(self functionHasCall: callee) not and: [(self functionHasLoop: callee) not]]]]
+																				ifFalse: [
+																					isHugeCaller
+																						ifTrue: [allow := cSz <= 24]
+																						ifFalse: [
+																							allow := siteCount >= (hotThresh * 10)
+																								ifTrue: [cSz <= 380]
+																								ifFalse: [cSz <= 240]]]]]]]
 												ifFalse: [
 													"Static heuristic fallback."
 													blk isCold ifTrue: [allow := cSz <= 12].
@@ -299,7 +340,8 @@ inlineInto: caller candidates: inlineable singleStatic: singleSet maxCalleeSize:
 					ifFalse: [idx := idx + 1]]]].
 	changed ifTrue: [
 		caller rebuildCFGEdges.
-		self simplifyFunction: caller]
+		self simplifyFunction: caller].
+	^changed
 !
 eliminateDeadFunctions
 	| reachable work |
@@ -426,6 +468,241 @@ mergeIdenticalColdBlocks: fn
 	changed ifTrue: [
 		fn rebuildCFGEdges.
 		self removeUnreachableBlocks: fn]
+!
+tailDuplicateComputedGoto: fn
+	"Tail-duplicate tiny no-phi #computedGoto dispatch blocks into hot unconditional #br predecessors to eliminate extra branches and improve indirect-branch prediction."
+	| dispBlocks minCount changed count |
+	fn hasComputedGoto ifFalse: [^false].
+	dispBlocks := IdentitySet new.
+	fn blocks do: [:t |
+		| term |
+		term := t terminator.
+		(t phis isEmpty and: [t predecessors size >= 2 and: [
+			term notNil and: [term op == #computedGoto and: [
+				t instructions size <= 10 and: [
+					t instructions allSatisfy: [:ci |
+						(#(#call #callIndirect #allocaAddr #store #atomicLoad #atomicStore #atomicXchg #memBarrier #memcpy #memsetZero #fillWords) includes: ci op) not]]]]]]) ifTrue: [
+			dispBlocks add: t]].
+	dispBlocks isEmpty ifTrue: [^false].
+	minCount := module profileData notNil ifTrue: [module profileData hotThreshold] ifFalse: [1].
+	changed := false.
+	count := 0.
+	fn blocks do: [:b |
+		| term |
+		term := b terminator.
+		(count < 64 and: [term notNil and: [term op == #br and: [
+			| t |
+			t := term aux.
+			t ~~ b and: [(dispBlocks includes: t) and: [
+				b instructions size >= 2 and: [
+					b isCold not and: [(b execCount ifNil: [minCount]) >= minCount]]]]]]]) ifTrue: [
+			| t valMap |
+			t := term aux.
+			b instructions removeLast.
+			valMap := IdentityDictionary new.
+			t instructions do: [:ci |
+				| newOps ninst |
+				newOps := ci operands collect: [:o |
+					| r |
+					r := o resolve.
+					valMap at: r ifAbsent: [r]].
+				ninst := fn newInst: ci op type: ci type operands: newOps asArray aux: ci aux.
+				b addInst: ninst.
+				valMap at: ci put: ninst].
+			changed := true.
+			count := count + 1]].
+	changed ifTrue: [
+		fn rebuildCFGEdges.
+		self removeUnreachableBlocks: fn].
+	^changed
+!
+promoteScalarAllocas: fn
+	"Promote non-escaping scalar allocas (<= 8 bytes, accessed solely via offset-0 #load/#store of a single scalar type and optional full-size #memsetZero) into SSA values/phis using dominance frontiers."
+	| promotable scalarTypes defBlocks jtTargets df phiMap curVal defaultVals stack entry |
+	fn allocas isEmpty ifTrue: [^self].
+	promotable := IdentitySet new.
+	scalarTypes := IdentityDictionary new.
+	defBlocks := IdentityDictionary new.
+	fn allocas do: [:al |
+		al byteSize <= 8 ifTrue: [
+			promotable add: al.
+			defBlocks at: al put: IdentitySet new]].
+	promotable isEmpty ifTrue: [^self].
+	"Check every use of every #allocaAddr across the function."
+	fn blocks do: [:b |
+		b phis do: [:phi |
+			phi operands do: [:o |
+				| r |
+				r := o resolve.
+				(r notNil and: [r op == #allocaAddr]) ifTrue: [
+					promotable remove: r aux ifAbsent: []]]].
+		b instructions do: [:inst |
+			inst replacement isNil ifTrue: [
+				| op off |
+				op := inst op.
+				off := inst aux isInteger ifTrue: [inst aux] ifFalse: [0].
+				1 to: inst operands size do: [:i |
+					| r |
+					r := (inst operands at: i) resolve.
+					(r notNil and: [r op == #allocaAddr and: [promotable includes: r aux]]) ifTrue: [
+						| al |
+						al := r aux.
+						(i = 1 and: [op == #memsetZero and: [off = al byteSize]])
+							ifTrue: [(defBlocks at: al) add: b]
+							ifFalse: [
+								(i = 1 and: [off = 0 and: [op == #load or: [op == #store]]])
+									ifTrue: [
+										| t prevT |
+										t := op == #load ifTrue: [inst type] ifFalse: [(inst operands at: 2) resolve type].
+										((t == #void or: [t == #v128 or: [(LTCType byteSize: t) > al byteSize]]) or: [
+											prevT := scalarTypes at: al ifAbsent: [nil].
+											prevT notNil and: [prevT ~~ t]])
+											ifTrue: [promotable remove: al ifAbsent: []]
+											ifFalse: [
+												scalarTypes at: al put: t.
+												op == #store ifTrue: [(defBlocks at: al) add: b]]]
+									ifFalse: [promotable remove: al ifAbsent: []]]]]]]].
+	"Drop allocas that were never accessed by any load or store."
+	promotable copy do: [:al |
+		(scalarTypes includesKey: al) ifFalse: [promotable remove: al]].
+	promotable isEmpty ifTrue: [^self].
+	"Compute dominators and dominance frontiers."
+	self computeDominators: fn.
+	jtTargets := IdentitySet new.
+	fn jumpTables do: [:jt | jt targetBlocks do: [:tb | jtTargets add: tb]].
+	df := IdentityDictionary new: fn blocks size * 2.
+	fn blocks do: [:b |
+		b predecessors size >= 2 ifTrue: [
+			b predecessors do: [:p |
+				| runner |
+				runner := p.
+				[runner notNil and: [runner ~~ b idom]] whileTrue: [
+					(df at: runner ifAbsentPut: [IdentitySet new]) add: b.
+					runner := runner idom == runner ifTrue: [nil] ifFalse: [runner idom]]]]].
+	"Insert minimal phis for each promotable alloca; skip any alloca needing a phi at an indirect/switch target."
+	phiMap := IdentityDictionary new.
+	promotable copy do: [:al |
+		| t defs phiBlocks work inWork safe |
+		t := scalarTypes at: al.
+		defs := defBlocks at: al.
+		phiBlocks := IdentitySet new.
+		work := OrderedCollection withAll: defs.
+		inWork := IdentitySet withAll: defs.
+		safe := true.
+		[work isEmpty or: [safe not]] whileFalse: [
+			| b |
+			b := work removeLast.
+			(df at: b ifAbsent: [#()]) do: [:y |
+				(safe and: [(phiBlocks includes: y) not]) ifTrue: [
+					((jtTargets includes: y) or: [
+						y predecessors anySatisfy: [:p |
+							p terminator notNil and: [p terminator op == #switch or: [p terminator op == #computedGoto]]]])
+						ifTrue: [safe := false]
+						ifFalse: [
+							phiBlocks add: y.
+							(inWork includes: y) ifFalse: [
+								inWork add: y.
+								work add: y]]]]].
+		safe
+			ifTrue: [
+				| bPhis |
+				bPhis := IdentityDictionary new.
+				phiBlocks do: [:y |
+					| phi |
+					phi := fn newInst: #phi type: t operands: (Array new: y predecessors size) aux: y predecessors asArray.
+					y addPhi: phi.
+					bPhis at: y put: phi].
+				phiMap at: al put: bPhis]
+			ifFalse: [promotable remove: al]].
+	promotable isEmpty ifTrue: [^self].
+	"Rename loads, stores, and phi operands via iterative dominator-tree DFS."
+	curVal := IdentityDictionary new.
+	promotable do: [:al | curVal at: al put: OrderedCollection new].
+	defaultVals := IdentityDictionary new.
+	entry := fn entryBlock.
+	stack := OrderedCollection new.
+	stack add: {entry. nil}.
+	[stack isEmpty] whileFalse: [
+		| frame b pushed |
+		frame := stack last.
+		b := frame at: 1.
+		pushed := frame at: 2.
+		pushed isNil
+			ifTrue: [
+				pushed := OrderedCollection new.
+				frame at: 2 put: pushed.
+				promotable do: [:al |
+					((phiMap at: al) at: b ifAbsent: [nil]) ifNotNil: [:phi |
+						(curVal at: al) add: phi.
+						pushed add: al]].
+				b instructions do: [:inst |
+					inst replacement isNil ifTrue: [
+						| op |
+						op := inst op.
+						(op == #load or: [op == #store or: [op == #memsetZero]]) ifTrue: [
+							| base |
+							base := inst operands first resolve.
+							(base op == #allocaAddr and: [promotable includes: base aux]) ifTrue: [
+								| al |
+								al := base aux.
+								op == #load
+									ifTrue: [
+										| st val |
+										st := curVal at: al.
+										val := st isEmpty
+											ifTrue: [
+												defaultVals at: al ifAbsentPut: [
+													| t dv |
+													t := scalarTypes at: al.
+													dv := (LTCType isFloat: t)
+														ifTrue: [fn newInst: #constFloat type: t operands: #() aux: 0.0]
+														ifFalse: [fn newInst: #constInt type: t operands: #() aux: 0].
+													dv block: entry.
+													dv]]
+											ifFalse: [st last].
+										inst replaceWith: val]
+									ifFalse: [
+										| val |
+										val := op == #memsetZero
+											ifTrue: [
+												defaultVals at: al ifAbsentPut: [
+													| t dv |
+													t := scalarTypes at: al.
+													dv := (LTCType isFloat: t)
+														ifTrue: [fn newInst: #constFloat type: t operands: #() aux: 0.0]
+														ifFalse: [fn newInst: #constInt type: t operands: #() aux: 0].
+													dv block: entry.
+													dv]]
+											ifFalse: [(inst operands at: 2) resolve].
+										(curVal at: al) add: val.
+										pushed add: al.
+										inst op: #copy; operands: {val}; aux: nil; replaceWith: val]]]]].
+				b successors do: [:succ |
+					promotable do: [:al |
+						((phiMap at: al) at: succ ifAbsent: [nil]) ifNotNil: [:phi |
+							| st val |
+							st := curVal at: al.
+							val := st isEmpty
+								ifTrue: [
+									defaultVals at: al ifAbsentPut: [
+										| t dv |
+										t := scalarTypes at: al.
+										dv := (LTCType isFloat: t)
+											ifTrue: [fn newInst: #constFloat type: t operands: #() aux: 0.0]
+											ifFalse: [fn newInst: #constInt type: t operands: #() aux: 0].
+										dv block: entry.
+										dv]]
+								ifFalse: [st last].
+							1 to: phi aux size do: [:k |
+								(phi aux at: k) == b ifTrue: [phi operands at: k put: val]]]]].
+				b domChildren do: [:child |
+					stack add: {child. nil}]]
+			ifFalse: [
+				pushed do: [:al | (curVal at: al) removeLast].
+				stack removeLast]].
+	defaultVals valuesDo: [:dv | entry instructions addFirst: dv].
+	promotable do: [:al | fn allocas remove: al ifAbsent: []].
+	self resolveAllOperands: fn
 !
 inlineCall: callInst atIndex: callIdx inBlock: callBlock of: caller callee: callee
 	| contBlock tailInsts allocaMap blockMap valMap retVals retBlocks siteCnt calleeEntryCnt |
@@ -1326,21 +1603,24 @@ computeNonEscapingGlobals
 	^candidates
 !
 localForwarding: fn
-	"Within each basic block (and across call-free single-predecessor dominator chains):
+	"Within each basic block (and across call-free single-predecessor chains and non-loop diamond merges in RPO):
 	 1) Forward writePinned(reg, v) -> readPinned(reg) and CSE readPinned(reg).
 	 2) Forward store(base, off, val) -> load(base, off) and CSE load(base, off) when no aliasing store/call intervenes."
-	| blockOutMem blockOutPinned blockDepth entry |
+	| blockOutMem blockOutPinned blockDepth entry rpo |
+	fn blocks isEmpty ifTrue: [^self].
 	blockOutMem := IdentityDictionary new: fn blocks size * 2.
 	blockOutPinned := IdentityDictionary new: fn blocks size * 2.
 	blockDepth := IdentityDictionary new: fn blocks size * 2.
 	entry := fn entryBlock.
-	fn blocks do: [:b |
-		| pinnedVals memVals lastPinnedWrite depth |
+	rpo := self computeRPO: fn.
+	rpo do: [:b |
+		| pinnedVals memVals lastPinnedWrite depth nPreds |
 		lastPinnedWrite := Dictionary new.
-		(b ~~ entry and: [b predecessors size = 1 and: [
+		nPreds := b predecessors size.
+		(b ~~ entry and: [nPreds = 1 and: [
 			| p |
 			p := b predecessors first.
-			(blockOutMem includesKey: p) and: [(blockDepth at: p) < 6]]])
+			(blockOutMem includesKey: p) and: [(blockDepth at: p) < 20]]])
 			ifTrue: [
 				| p |
 				p := b predecessors first.
@@ -1355,7 +1635,25 @@ localForwarding: fn
 			ifFalse: [
 				pinnedVals := Dictionary new.
 				memVals := Dictionary new.
-				depth := 0].
+				depth := 0.
+				(b ~~ entry and: [nPreds >= 2 and: [nPreds <= 8 and: [
+					b predecessors allSatisfy: [:p | (blockOutMem includesKey: p) and: [(blockDepth at: p) < 20]]]]]) ifTrue: [
+					| firstMap maxD |
+					firstMap := blockOutMem at: b predecessors first.
+					firstMap isEmpty ifFalse: [
+						firstMap keysAndValuesDo: [:k :v |
+							| rv allSame |
+							rv := v resolve.
+							allSame := true.
+							2 to: nPreds do: [:pi |
+								allSame ifTrue: [
+									| pv |
+									pv := (blockOutMem at: (b predecessors at: pi)) at: k ifAbsent: [nil].
+									(pv notNil and: [pv resolve == rv]) ifFalse: [allSame := false]]].
+							allSame ifTrue: [memVals at: k put: rv]]].
+					maxD := 0.
+					b predecessors do: [:p | maxD := maxD max: (blockDepth at: p)].
+					depth := maxD + 1]].
 		b instructions do: [:inst |
 			inst replacement isNil ifTrue: [
 				| op |
@@ -1406,9 +1704,45 @@ localForwarding: fn
 						ifFalse: [{base id. off. val type}].
 					memVals at: key put: val].
 				(#(#call #callIndirect #memcpy #memsetZero #fillWords #atomicLoad #atomicStore #atomicXchg #memBarrier) includes: op) ifTrue: [
-					memVals removeAll.
-					pinnedVals removeAll.
-					depth := 0]]].
+					modifiedGlobalsByFunc isNil
+						ifTrue: [
+							memVals removeAll.
+							pinnedVals removeAll.
+							depth := 0]
+						ifFalse: [
+							op == #atomicLoad
+								ifTrue: [
+									inst aux == #relaxed ifFalse: [memVals removeAll]]
+								ifFalse: [
+									(#(#memcpy #memsetZero #fillWords) includes: op)
+										ifTrue: [
+											| toRemove |
+											toRemove := OrderedCollection new.
+											memVals keysDo: [:k | (k at: 1) == #nonEscGlobal ifFalse: [toRemove add: k]].
+											toRemove do: [:k | memVals removeKey: k]]
+										ifFalse: [
+											op == #call
+												ifTrue: [
+													| target cm |
+													target := inst aux at: 1.
+													cm := modifiedGlobalsByFunc at: target ifAbsent: [
+														(self isNonCallbackExtern: target) ifTrue: [#()] ifFalse: [#all]].
+													cm == #all
+														ifTrue: [memVals removeAll]
+														ifFalse: [
+															| toRemove |
+															toRemove := OrderedCollection new.
+															memVals keysDo: [:k |
+																((k at: 1) == #nonEscGlobal and: [(cm includes: (k at: 2)) not]) ifFalse: [toRemove add: k]].
+															toRemove do: [:k | memVals removeKey: k]].
+													pinnedVals removeAll.
+													lastPinnedWrite removeAll.
+													depth := 0]
+												ifFalse: [
+													memVals removeAll.
+													pinnedVals removeAll.
+													lastPinnedWrite removeAll.
+													depth := 0]]]]]]].
 		blockOutMem at: b put: memVals.
 		blockOutPinned at: b put: pinnedVals.
 		blockDepth at: b put: depth]
@@ -1642,7 +1976,7 @@ applyKnownFactsIn: b knownConds: knownConds knownBools: knownBools knownConsts: 
 !LTCOptimizer methodsFor: 'LICM'!
 isNonCallbackExtern: name
 	"Standard C/POSIX functions that never invoke user callbacks and therefore cannot observe or mutate non-escaping module globals."
-	^#('memcpy' 'memmove' 'memset' 'memcmp' 'strlen' 'strcmp' 'strncmp' 'strchr' 'strrchr'
+	^#('memcpy' 'memmove' 'memset' 'memcmp' 'bzero' 'strlen' 'strcmp' 'strncmp' 'strchr' 'strrchr'
 	   'malloc' 'calloc' 'realloc' 'free' 'mmap' 'munmap' 'mprotect'
 	   'fprintf' 'printf' 'snprintf' 'fputs' 'fwrite' 'fflush' 'puts' 'perror'
 	   'abort' 'exit' '_exit' 'clock_gettime' 'gettimeofday' 'nanosleep' 'usleep'
@@ -1771,11 +2105,14 @@ hoistLoopInvariants: fn
 						| op |
 						op := inst op.
 						op == #call ifTrue: [
-							| cm |
+							| target cm |
 							loopHasAnyCall := true.
 							loopHasStore := true.
+							target := inst aux at: 1.
 							cm := modifiedGlobalsByFunc notNil
-								ifTrue: [modifiedGlobalsByFunc at: (inst aux at: 1) ifAbsent: [#all]]
+								ifTrue: [
+									modifiedGlobalsByFunc at: target ifAbsent: [
+										(self isNonCallbackExtern: target) ifTrue: [#()] ifFalse: [#all]]]
 								ifFalse: [#all].
 							cm == #all
 								ifTrue: [loopHasUnknownCall := true]
@@ -1824,7 +2161,7 @@ isLICMSafe: inst loopSize: bodySize hasAnyCall: loopHasAnyCall hasUnknownCall: l
 		off := inst aux ifNil: [0].
 		base := inst operands first resolve.
 		(off = 0 and: [base op == #globalAddr and: [(nonEscapingGlobals includes: base aux) and: [(writtenGlobals includes: base aux) not]]]) ifTrue: [
-			^loopHasUnknownCall not and: [bodySize <= 48 and: [loopHasAnyCall not or: [hdrHasCall not]]]].
+			^loopHasUnknownCall not and: [bodySize <= 96 and: [loopHasAnyCall not or: [hdrHasCall not]]]].
 		(loopHasStore not and: [loopHasAnyCall not and: [bodySize <= 24 and: [off >= 0]]]) ifTrue: [
 			base op == #allocaAddr ifTrue: [^true].
 			domDerefs notNil ifTrue: [
@@ -1835,7 +2172,7 @@ isLICMSafe: inst loopSize: bodySize hasAnyCall: loopHasAnyCall hasUnknownCall: l
 		^false].
 	op == #globalAddr ifTrue: [
 		(nonEscapingGlobals includes: inst aux) ifTrue: [
-			^loopHasUnknownCall not and: [bodySize <= 48 and: [loopHasAnyCall not or: [hdrHasCall not]]]].
+			^loopHasUnknownCall not and: [bodySize <= 96 and: [loopHasAnyCall not or: [hdrHasCall not]]]].
 		^loopHasAnyCall not and: [bodySize <= 16]].
 	(#(#stringAddr #allocaAddr #funcAddr #jumpTableAddr) includes: op) ifTrue: [
 		^loopHasAnyCall not and: [bodySize <= 16]].
@@ -2536,8 +2873,29 @@ extractRangeBoundFrom: cbrInst target: targetBlock
 		pred == #ult ifTrue: [^cVal > 0 ifTrue: [{x. #unsigned. #hi. cVal - 1}] ifFalse: [nil]]].
 	^nil
 !
+extractEqConstFrom: cbrInst target: targetBlock
+	"If cbrInst branches to targetBlock iff x == c, answer {x. c}, else nil."
+	| cond tB fB isTrue a b pred |
+	tB := cbrInst aux at: 1.
+	fB := cbrInst aux at: 2.
+	tB == fB ifTrue: [^nil].
+	isTrue := targetBlock == tB.
+	(isTrue or: [targetBlock == fB]) ifFalse: [^nil].
+	cond := cbrInst operands first resolve.
+	cond op == #icmp ifFalse: [^nil].
+	pred := isTrue ifTrue: [cond aux] ifFalse: [self invertCond: cond aux].
+	pred == #eq ifFalse: [^nil].
+	a := (cond operands at: 1) resolve.
+	b := (cond operands at: 2) resolve.
+	(a isConstantInt and: [b isConstantInt not]) ifTrue: [
+		| tmp |
+		tmp := a. a := b. b := tmp].
+	(b isConstantInt and: [a isConstantInt not]) ifFalse: [^nil].
+	(#(#u8 #u16 #i32 #u32 #i64 #u64) includes: a type) ifFalse: [^nil].
+	^{a. b constantValue}
+!
 combineRangeChecks: fn
-	"Fold two-block range checks (x >= lo && x <= hi) into a single unsigned compare (uint)(x - lo) <= (hi - lo)."
+	"Fold two-block range checks (x >= lo && x <= hi) and adjacent equalities (x == c || x == c+1) into a single unsigned compare (uint)(x - lo) <= span."
 	| jtTargets useCounts bypassed changed |
 	fn blocks size <= 2 ifTrue: [^false].
 	jtTargets := IdentitySet new.
@@ -2640,6 +2998,60 @@ combineRangeChecks: fn
 											cmpInst notNil ifTrue: [
 												tA operands: {cmpInst}.
 												tA aux: {okB. failB. tA aux at: 3}.
+												okB phis do: [:op |
+													1 to: op aux size do: [:pi |
+														(op aux at: pi) == blkB ifTrue: [op aux at: pi put: blkA]]].
+												bypassed add: blkB.
+												merged := true.
+												changed := true]]].
+									"Also fold adjacent two-value equality: (x == c1 || x == c2) -> failB, else okB."
+									merged ifFalse: [
+										| e1 e2 |
+										e1 := self extractEqConstFrom: tA target: failB.
+										e2 := self extractEqConstFrom: tB target: failB.
+										(e1 notNil and: [e2 notNil and: [(e1 at: 1) == (e2 at: 1)]]) ifTrue: [
+											| x t bits mask u1 u2 loVal okWidth |
+											x := e1 at: 1.
+											t := x type.
+											bits := (LTCType byteSize: t) * 8.
+											mask := (1 bitShift: bits) - 1.
+											u1 := self zeroExtend: (e1 at: 2) from: t.
+											u2 := self zeroExtend: (e2 at: 2) from: t.
+											loVal := nil.
+											((u2 - u1) bitAnd: mask) = 1 ifTrue: [loVal := u1].
+											((u1 - u2) bitAnd: mask) = 1 ifTrue: [loVal := u2].
+											okWidth := loVal notNil and: [
+												bits < 32
+													ifTrue: [loVal < mask]
+													ifFalse: [bits = 32 or: [(self signExtend: loVal from: t) between: -4095 and: 4095]]].
+											okWidth ifTrue: [
+												| calcT calcX shifted spanC cmpInst hint newHint |
+												bits < 32
+													ifTrue: [
+														calcT := #u32.
+														calcX := fn newInst: #zext type: #u32 operands: {x} aux: nil.
+														blkA addInstBeforeTerminator: calcX]
+													ifFalse: [
+														calcT := t.
+														calcX := x].
+												loVal = 0
+													ifTrue: [shifted := calcX]
+													ifFalse: [
+														| loC |
+														loC := fn newInst: #constInt type: calcT operands: #() aux: (self maskValue: loVal type: calcT).
+														blkA addInstBeforeTerminator: loC.
+														shifted := fn newInst: #sub type: calcT operands: {calcX. loC} aux: nil.
+														blkA addInstBeforeTerminator: shifted].
+												spanC := fn newInst: #constInt type: calcT operands: #() aux: 1.
+												blkA addInstBeforeTerminator: spanC.
+												cmpInst := fn newInst: #icmp type: #bool operands: {shifted. spanC} aux: #ule.
+												blkA addInstBeforeTerminator: cmpInst.
+												hint := tA aux at: 3.
+												newHint := (tA aux at: 1) == failB
+													ifTrue: [hint]
+													ifFalse: [hint == #likely ifTrue: [#unlikely] ifFalse: [hint == #unlikely ifTrue: [#likely] ifFalse: [hint]]].
+												tA operands: {cmpInst}.
+												tA aux: {failB. okB. newHint}.
 												okB phis do: [:op |
 													1 to: op aux size do: [:pi |
 														(op aux at: pi) == blkB ifTrue: [op aux at: pi put: blkA]]].

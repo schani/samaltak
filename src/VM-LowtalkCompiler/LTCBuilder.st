@@ -1439,15 +1439,21 @@ lowerBuiltinCall: name arguments: args returnType: retT
 	name = 'samaltak_cycles' ifTrue: [
 		^self emit: #cycleCounter type: #u64 operands: #() aux: nil].
 	name = 'atomic_load_explicit' ifTrue: [
-		| addr |
+		| addr ord |
 		addr := self lowerExpr: args first.
-		^self emit: #atomicLoad type: retT operands: {addr} aux: 0].
+		ord := (args size >= 2 and: [(args at: 2) isKindOf: CRaw])
+			ifTrue: [(args at: 2) text trimBoth = 'memory_order_relaxed' ifTrue: [#relaxed] ifFalse: [#acquire]]
+			ifFalse: [#acquire].
+		^self emit: #atomicLoad type: retT operands: {addr} aux: ord].
 	name = 'atomic_store_explicit' ifTrue: [
-		| addr val valT |
+		| addr val valT ord |
 		addr := self lowerExpr: (args at: 1).
 		valT := LTCType fromCType: (args at: 1) type target.
 		val := self convert: (self lowerExpr: (args at: 2)) to: valT.
-		^self emit: #atomicStore type: #void operands: {addr. val} aux: 0].
+		ord := (args size >= 3 and: [(args at: 3) isKindOf: CRaw])
+			ifTrue: [(args at: 3) text trimBoth = 'memory_order_relaxed' ifTrue: [#relaxed] ifFalse: [#release]]
+			ifFalse: [#release].
+		^self emit: #atomicStore type: #void operands: {addr. val} aux: ord].
 	name = 'atomic_exchange' ifTrue: [
 		| addr val |
 		addr := self lowerExpr: (args at: 1).

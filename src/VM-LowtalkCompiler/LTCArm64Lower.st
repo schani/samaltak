@@ -798,7 +798,7 @@ lowerWritePinned: inst
 lowerLoad: inst
 	| base off dst t sz |
 	base := inst operands first resolve.
-	off := inst aux ifNil: [0].
+	off := inst aux isInteger ifTrue: [inst aux] ifFalse: [0].
 	dst := self vregFor: inst.
 	t := inst type.
 	sz := LTCType byteSize: t.
@@ -859,7 +859,7 @@ tryLowerIndexedLoad: addInst dst: dst type: t size: sz
 	^false
 !
 isSafeShl32Index: idx shift: shift
-	"Return true iff shifting 32-bit idx left by shift (1..3) is mathematically guaranteed not to overflow 32-bit signed/unsigned range."
+	"Return true iff shifting 32-bit idx left by shift (1..4) is mathematically guaranteed not to overflow 32-bit signed/unsigned range."
 	idx op == #zext ifTrue: [
 		^#(#u8 #u16 #bool) includes: idx operands first resolve type].
 	idx op == #sext ifTrue: [
@@ -892,7 +892,7 @@ lowerStore: inst
 	| base val off t sz |
 	base := inst operands first resolve.
 	val := (inst operands at: 2) resolve.
-	off := inst aux ifNil: [0].
+	off := inst aux isInteger ifTrue: [inst aux] ifFalse: [0].
 	t := val type.
 	sz := LTCType byteSize: t.
 	base op == #allocaAddr ifTrue: [
@@ -960,16 +960,18 @@ emitMemStore: valVR base: baseVR offset: off type: t size: sz
 !
 lowerAtomicLoad: inst
 	| base dst t |
+	inst aux == #relaxed ifTrue: [^self lowerLoad: inst].
 	base := self ensureValue: inst operands first.
 	dst := self vregFor: inst.
 	t := inst type.
 	self emit: #ldar defs: {dst} uses: {base} imm: nil aux: t.
-	"Sign-extend if signed sub-word."
-	t == #i8 ifTrue: [self emit: #sxtb defs: {dst} uses: {dst} imm: nil aux: #w].
-	t == #i16 ifTrue: [self emit: #sxth defs: {dst} uses: {dst} imm: nil aux: #w]
+	"Sign-extend if signed sub-word (64-bit to match ldrsb/ldrsh Xt)."
+	t == #i8 ifTrue: [self emit: #sxtb defs: {dst} uses: {dst} imm: nil aux: #x].
+	t == #i16 ifTrue: [self emit: #sxth defs: {dst} uses: {dst} imm: nil aux: #x]
 !
 lowerAtomicStore: inst
 	| base val t |
+	inst aux == #relaxed ifTrue: [^self lowerStore: inst].
 	base := self ensureValue: inst operands first.
 	val := self ensureValue: (inst operands at: 2).
 	t := (inst operands at: 2) resolve type.
@@ -1121,6 +1123,10 @@ lowerIntBinary: inst
 		(op == #sub and: [b op == #mul]) ifTrue: [
 			self emit: #msub defs: {dst} uses: {self ensureValue: (b operands at: 1). self ensureValue: (b operands at: 2). self ensureValue: a} imm: nil aux: wSym.
 			^self].
+		"Extended-register 64-bit ADD / SUB: add/sub(a, [shl(]sext32/zext32(x)[, 0..4]) -> ADD/SUB Xd, Xa, Wx, SXTW/UXTW #sh."
+		is64 ifTrue: [
+			(self tryLowerAddSubExt: dst lhs: a rhs: b isSub: op == #sub) ifTrue: [^self].
+			(op == #add and: [self tryLowerAddSubExt: dst lhs: b rhs: a isSub: false]) ifTrue: [^self]].
 		"Shifted-operand ADD / SUB: add(a, shl(x, k)) -> ADD dst, a, x, LSL #k."
 		(b op == #shl and: [(b operands at: 2) resolve isConstantInt]) ifTrue: [
 			| sh maxS |
@@ -1136,6 +1142,19 @@ lowerIntBinary: inst
 			(sh >= 0 and: [sh <= maxS]) ifTrue: [
 				self emit: #addShift defs: {dst} uses: {self ensureValue: b. self ensureValue: (a operands at: 1)} imm: sh aux: wSym.
 				^self]]].
+	"UBFX: and(lshr/ashr(x, k), 2^w - 1) where k > 0 and k + w <= bits -> UBFX dst, x, #k, #w."
+	(op == #and and: [b isConstantInt and: [(LTCType byteSize: t) >= 4 and: [(a op == #lshr or: [a op == #ashr]) and: [(a operands at: 2) resolve isConstantInt]]]]) ifTrue: [
+		| bits fullMask mask |
+		bits := is64 ifTrue: [64] ifFalse: [32].
+		fullMask := (1 bitShift: bits) - 1.
+		mask := b constantValue bitAnd: fullMask.
+		(mask > 0 and: [mask < fullMask and: [((mask + 1) bitAnd: mask) = 0]]) ifTrue: [
+			| w k |
+			w := mask highBit.
+			k := (a operands at: 2) resolve constantValue bitAnd: bits - 1.
+			(k > 0 and: [k + w <= bits]) ifTrue: [
+				self emit: #ubfx defs: {dst} uses: {self ensureValue: (a operands at: 1)} imm: {k. k + w - 1} aux: wSym.
+				^self]]].
 	"Immediate forms for and/or/xor."
 	((op == #and or: [op == #or or: [op == #xor]]) and: [b isConstantInt]) ifTrue: [
 		(self class encodeLogicalImm: b constantValue is64: is64) ifNotNil: [:enc |
@@ -1145,11 +1164,15 @@ lowerIntBinary: inst
 			^self]].
 	"Immediate forms for shifts."
 	((op == #shl or: [op == #lshr or: [op == #ashr]]) and: [b isConstantInt]) ifTrue: [
-		| sh bits immOp |
+		| sh bits immOp srcNode |
 		bits := is64 ifTrue: [64] ifFalse: [32].
 		sh := b constantValue bitAnd: bits - 1.
+		srcNode := a.
+		"64-bit left shift by >= 32 discards bits [32..63], so 32->64 sext/zext is redundant."
+		(op == #shl and: [is64 and: [sh >= 32 and: [(a op == #sext or: [a op == #zext]) and: [(LTCType byteSize: a operands first resolve type) = 4]]]]) ifTrue: [
+			srcNode := a operands first].
 		immOp := op == #shl ifTrue: [#lslImm] ifFalse: [op == #lshr ifTrue: [#lsrImm] ifFalse: [#asrImm]].
-		self emit: immOp defs: {dst} uses: {self ensureValue: a} imm: sh aux: wSym.
+		self emit: immOp defs: {dst} uses: {self ensureValue: srcNode} imm: sh aux: wSym.
 		^self].
 	"Power-of-2 signed division: sdiv(x, 2^k)."
 	(op == #sdiv and: [b isConstantInt and: [b constantValue > 1 and: [(b constantValue bitAnd: b constantValue - 1) = 0]]]) ifTrue: [
@@ -1182,6 +1205,22 @@ lowerIntBinary: inst
 				(rk > 0 and: [rk + lk = bits]) ifTrue: [
 					self emit: #rorImm defs: {dst} uses: {self ensureValue: rx} imm: rk aux: wSym.
 					^self]]]].
+	"Shifted-operand ORR: or(a, shl(x, k)) -> ORR dst, a, x, LSL #k."
+	op == #or ifTrue: [
+		| maxS |
+		maxS := is64 ifTrue: [63] ifFalse: [31].
+		(b op == #shl and: [(b operands at: 2) resolve isConstantInt]) ifTrue: [
+			| sh |
+			sh := (b operands at: 2) resolve constantValue.
+			(sh >= 0 and: [sh <= maxS]) ifTrue: [
+				self emit: #orrShift defs: {dst} uses: {self ensureValue: a. self ensureValue: (b operands at: 1)} imm: sh aux: wSym.
+				^self]].
+		(a op == #shl and: [(a operands at: 2) resolve isConstantInt]) ifTrue: [
+			| sh |
+			sh := (a operands at: 2) resolve constantValue.
+			(sh >= 0 and: [sh <= maxS]) ifTrue: [
+				self emit: #orrShift defs: {dst} uses: {self ensureValue: b. self ensureValue: (a operands at: 1)} imm: sh aux: wSym.
+				^self]]].
 	"General register-register binary ops."
 	aVR := self ensureValue: a.
 	bVR := self ensureValue: b.
@@ -1202,6 +1241,32 @@ lowerIntBinary: inst
 		self emit: (op == #srem ifTrue: [#sdiv] ifFalse: [#udiv]) defs: {qTmp} uses: {aVR. bVR} imm: nil aux: wSym.
 		self emit: #msub defs: {dst} uses: {qTmp. bVR. aVR} imm: nil aux: wSym.
 		^self]
+!
+tryLowerAddSubExt: dst lhs: a rhs: b isSub: isSub
+	"Lower 64-bit add/sub(a, [shl(]sext32/zext32(x)[, 0..4]) into extended-register ADD/SUB Xd, Xa, Wx, SXTW/UXTW #sh."
+	| opSym |
+	opSym := isSub ifTrue: [#subExt] ifFalse: [#addExt].
+	(b op == #shl and: [(b operands at: 2) resolve isConstantInt]) ifTrue: [
+		| sh idx |
+		sh := (b operands at: 2) resolve constantValue.
+		(sh >= 0 and: [sh <= 4]) ifTrue: [
+			idx := (b operands at: 1) resolve.
+			((idx op == #sext or: [idx op == #zext]) and: [(LTCType byteSize: idx operands first resolve type) = 4]) ifTrue: [
+				self emit: opSym defs: {dst} uses: {self ensureValue: a. self ensureValue: idx operands first} imm: sh aux: (idx op == #sext ifTrue: [#sxtw] ifFalse: [#uxtw]).
+				^true]]].
+	((b op == #sext or: [b op == #zext]) and: [(LTCType byteSize: b operands first resolve type) = 4]) ifTrue: [
+		| inner extSym |
+		inner := b operands first resolve.
+		extSym := b op == #sext ifTrue: [#sxtw] ifFalse: [#uxtw].
+		(inner op == #shl and: [(inner operands at: 2) resolve isConstantInt]) ifTrue: [
+			| sh |
+			sh := (inner operands at: 2) resolve constantValue.
+			(sh >= 1 and: [sh <= 4 and: [self isSafeShl32Index: (inner operands at: 1) resolve shift: sh]]) ifTrue: [
+				self emit: opSym defs: {dst} uses: {self ensureValue: a. self ensureValue: (inner operands at: 1)} imm: sh aux: extSym.
+				^true]].
+		self emit: opSym defs: {dst} uses: {self ensureValue: a. self ensureValue: inner} imm: 0 aux: extSym.
+		^true].
+	^false
 !
 lowerIntUnary: inst
 	| op is64 wSym dst src |
@@ -1251,8 +1316,16 @@ isNaturallySignExtended32: anIRInst
 	| op t |
 	op := anIRInst op.
 	t := anIRInst type.
-	op == #load ifTrue: [^t == #i8 or: [t == #i16]].
+	(op == #load or: [op == #atomicLoad]) ifTrue: [^t == #i8 or: [t == #i16]].
 	op == #sext ifTrue: [^true].
+	^false
+!
+isNaturallySignExtended64: anIRInst
+	"Return true if ARM64 Machine IR for anIRInst is guaranteed sign-extended across all 64 bits."
+	| op t |
+	op := anIRInst op.
+	t := anIRInst type.
+	(op == #load or: [op == #atomicLoad]) ifTrue: [^t == #i8 or: [t == #i16]].
 	^false
 !
 lowerCast: inst
@@ -1281,7 +1354,9 @@ lowerCast: inst
 		^self].
 	op == #sext ifTrue: [
 		| sBytes dSym |
-		((LTCType is64Bit: dstT) not and: [self isNaturallySignExtended32: srcIR]) ifTrue: [
+		((LTCType is64Bit: dstT)
+			ifTrue: [self isNaturallySignExtended64: srcIR]
+			ifFalse: [self isNaturallySignExtended32: srcIR]) ifTrue: [
 			dst hint: src.
 			self emit: #mov defs: {dst} uses: {src} imm: nil aux: #x.
 			^self].
@@ -1528,21 +1603,23 @@ lowerOverflowOp: inst
 	self emit: #cset defs: {ovf} uses: #() imm: #ne aux: #w
 !
 lowerMul64: inst
-	| a b c d lo hi xzr |
+	| a b cIR dIR lo hi xzr |
 	a := self ensureValue: (inst operands at: 1).
 	b := self ensureValue: (inst operands at: 2).
-	c := self ensureValue: (inst operands at: 3).
-	d := self ensureValue: (inst operands at: 4).
+	cIR := (inst operands at: 3) resolve.
+	dIR := (inst operands at: 4) resolve.
 	lo := self vregFor: inst.
 	hi := mFn newVReg: #gpr is64: true.
 	inst aux: hi.
 	xzr := self gpr: 31.
 	self emit: #mul defs: {lo} uses: {a. b} imm: nil aux: #x.
 	self emit: #umulh defs: {hi} uses: {a. b} imm: nil aux: #x.
-	self emit: #adds defs: {lo} uses: {lo. c} imm: nil aux: #x.
-	self emit: #adc defs: {hi} uses: {hi. xzr} imm: nil aux: #x.
-	self emit: #adds defs: {lo} uses: {lo. d} imm: nil aux: #x.
-	self emit: #adc defs: {hi} uses: {hi. xzr} imm: nil aux: #x
+	(cIR isConstantInt and: [cIR constantValue = 0]) ifFalse: [
+		self emit: #adds defs: {lo} uses: {lo. self ensureValue: cIR} imm: nil aux: #x.
+		self emit: #adc defs: {hi} uses: {hi. xzr} imm: nil aux: #x].
+	(dIR isConstantInt and: [dIR constantValue = 0]) ifFalse: [
+		self emit: #adds defs: {lo} uses: {lo. self ensureValue: dIR} imm: nil aux: #x.
+		self emit: #adc defs: {hi} uses: {hi. xzr} imm: nil aux: #x]
 !
 lowerDiv128: inst
 	"Call our built-in ARM64 helper __lt_div128(x0=hi, x1=lo, x2=d) -> (x0=q, x1=r)."
@@ -1728,6 +1805,13 @@ lowerCbr: inst fallthrough: nextIRBlock
 			| wSym |
 			wSym := (LTCType is64Bit: a type) ifTrue: [#x] ifFalse: [#w].
 			self emit: (cmpCond == #eq ifTrue: [#cbz] ifFalse: [#cbnz]) defs: #() uses: {self ensureValue: a} imm: wSym aux: branchTarget.
+			(invertBranch not and: [fIR ~~ nextIRBlock]) ifTrue: [self emit: #b defs: #() uses: #() imm: nil aux: fMB].
+			^self].
+		"1c1. TBZ / TBNZ on sign bit for signed < 0 or >= 0 (8/16/32/64-bit)."
+		((cmpCond == #slt or: [cmpCond == #sge]) and: [b isConstantInt and: [b constantValue = 0 and: [(LTCType byteSize: a type) >= 1]]]) ifTrue: [
+			| signBit |
+			signBit := (LTCType bitWidth: a type) - 1.
+			self emit: (cmpCond == #slt ifTrue: [#tbnz] ifFalse: [#tbz]) defs: #() uses: {self ensureValue: a} imm: signBit aux: branchTarget.
 			(invertBranch not and: [fIR ~~ nextIRBlock]) ifTrue: [self emit: #b defs: #() uses: #() imm: nil aux: fMB].
 			^self].
 		"1c2. Unsigned power-of-2 range test against large constant: x ugt/ule (2^k - 1) or x uge/ult 2^k -> TST + B.NE/B.EQ"
@@ -2043,9 +2127,9 @@ pureMachineOps
 	"Machine IR ops without side effects: removable when their sole virtual def is unused."
 	^#(
 		#mov #movz #movn #movk #adrp #addLo #adrpGot #ldrGotLo #leaStack
-		#addImm #subImm #add #sub #addShift #subShift #mul
-		#and #orr #orn #eor #andImm #orrImm #eorImm
-		#lslImm #lsrImm #asrImm #rorImm #lslv #lsrv #asrv #madd #msub
+		#addImm #subImm #add #sub #addShift #subShift #addExt #subExt #mul
+		#and #orr #orrShift #orn #eor #andImm #orrImm #eorImm
+		#lslImm #lsrImm #asrImm #rorImm #ubfx #lslv #lsrv #asrv #madd #msub
 		#uxtb #uxth #sxtb #sxth #sxtw #rbit #clz #rev16 #cset #csel
 		#fmov #fmovFromGpr #fmovToGpr #fadd #fsub #fmul #fdiv
 		#fabs #fneg #fsqrt #ftrunc #fcvt #scvtf #ucvtf #fcvtzs #fcvtzu)

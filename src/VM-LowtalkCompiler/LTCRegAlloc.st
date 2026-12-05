@@ -239,7 +239,7 @@ allocateFunction: anLTCMFunction
 !LTCRegAlloc methodsFor: 'target registers'!
 initRegisterPools
 	"Register pools: x15, x16, x17 are scratch; x18 is Darwin reserved; exclude any function-pinned callee-saved regs."
-	coldCallerGPR := #(14 13 12 11 10 9 8).
+	coldCallerGPR := #(14 13 12 11 10 9 8 7 6 5 4 3 2 1).
 	allocatableCallerGPR := #(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14).
 	allocatableCalleeGPR := irFn pinnedRegs isEmpty
 		ifTrue: [#(19 20 21 22 23 24 25 26 27 28)]
@@ -260,7 +260,7 @@ isAllocatableFPR: r
 	^r >= 32 and: [r < 62]
 !
 isColdCallerGPR: r
-	^r >= 8 and: [r <= 14]
+	^r >= 1 and: [r <= 14]
 !
 scratchGPR
 	^16
@@ -625,7 +625,7 @@ runLinearScan
 			ifTrue: [vr physReg: nil]
 			ifFalse: [
 				"Try to pick a register (respecting hints, call-crossing, inactive overlaps, and fixed physical conflicts)."
-				freeReg := self pickFreeRegFor: iv active: active inactive: inactive isFPR: isFPR.
+				freeReg := self pickFreeRegFor: iv active: active inactive: inactive isFPR: isFPR usedCalleeGPR: usedCalleeGPR.
 				freeReg notNil
 					ifTrue: [
 						vr physReg: freeReg.
@@ -676,25 +676,28 @@ insertActive: iv into: active
 	[i <= active size and: [(active at: i) endPos <= iv endPos]] whileTrue: [i := i + 1].
 	active add: iv beforeIndex: i
 !
-pickFreeRegFor: iv active: active inactive: inactive isFPR: isFPR
-	| inUse pool hintReg |
+pickFreeRegFor: iv active: active inactive: inactive isFPR: isFPR usedCalleeGPR: usedCalleeGPR
+	| inUse pool hintReg isColdOnly preferColdCaller |
 	inUse := Array new: 64 withAll: false.
 	active do: [:a | inUse at: a vreg physReg + 1 put: true].
 	inactive do: [:a |
 		(inUse at: a vreg physReg + 1) ifFalse: [
 			(a overlaps: iv) ifTrue: [inUse at: a vreg physReg + 1 put: true]]].
-	"Check copy-coalescing hint first."
 	hintReg := self resolveHintReg: iv vreg isFPR: isFPR.
-	(hintReg notNil and: [(inUse at: hintReg + 1) not and: [
-		(self isRegAllowed: hintReg forInterval: iv isFPR: isFPR)]]) ifTrue: [
+	isColdOnly := isFPR not and: [hasProfile and: [entryWeight >= 16 and: [(iv spillCost * 4) < entryWeight]]].
+	preferColdCaller := iv crossesCall and: [isFPR not and: [hasProfile and: [iv callCrossCount > 0 and: [iv callCrossCount <= 6 and: [
+		(entryWeight >= 16 and: [(iv callCrossCost * 4) < entryWeight])
+			or: [allocatableCalleeGPR size <= 6 and: [(iv callCrossCost * 64) < iv spillCost]]]]]]].
+	"Check copy-coalescing hint first (unless cold-call allocation prefers a caller-saved reg or hint would dirty a brand-new callee-saved reg for a cold-only value)."
+	(preferColdCaller not and: [hintReg notNil and: [(inUse at: hintReg + 1) not and: [
+		(self isRegAllowed: hintReg forInterval: iv isFPR: isFPR) and: [
+			isColdOnly not or: [(self isCalleeSavedGPR: hintReg) not or: [usedCalleeGPR includes: hintReg]]]]]]) ifTrue: [
 		^hintReg].
 	"Build preferred search order: callee-saved first if crossesCall (unless PGO shows crossed calls are much colder than entry/uses), else caller-saved then callee-saved."
 	iv crossesCall
 		ifTrue: [
-			"PGO shrink-wrapping / cold-call caller-saved allocation: if all crossed calls are very cold relative to function entry (avoids prologue/epilogue saves) or relative to uses under a constrained callee-saved pool, prefer x8..x14 first."
-			(isFPR not and: [hasProfile and: [iv vreg rematInfo isNil and: [iv callCrossCount > 0 and: [iv callCrossCount <= 6 and: [
-				(entryWeight >= 16 and: [(iv callCrossCost * 4) < entryWeight and: [(iv callCrossCost * 2) < iv spillCost]])
-					or: [allocatableCalleeGPR size <= 6 and: [(iv callCrossCost * 64) < iv spillCost]]]]]]]) ifTrue: [
+			"PGO shrink-wrapping / cold-call caller-saved allocation: if all crossed calls are very cold relative to function entry (avoids prologue/epilogue saves) or relative to uses under a constrained callee-saved pool, prefer caller-saved regs first (supporting both spill-around-call and zero-spill remat)."
+			preferColdCaller ifTrue: [
 				(hintReg notNil and: [(self isColdCallerGPR: hintReg) and: [(inUse at: hintReg + 1) not and: [(self conflictsWithFixed: hintReg interval: iv) not]]]) ifTrue: [
 					iv vreg callerSavedAcrossCall: true.
 					self assignSpillSlotIfNeeded: iv vreg.
@@ -706,9 +709,10 @@ pickFreeRegFor: iv active: active inactive: inactive isFPR: isFPR
 						^r]]].
 			pool := isFPR ifTrue: [allocatableCalleeFPR] ifFalse: [allocatableCalleeGPR].
 			pool do: [:r |
-				((inUse at: r + 1) not and: [(self conflictsWithFixed: r interval: iv) not]) ifTrue: [^r]].
-			"Fallback cold-call caller-saved allocation when all callee-saved GPRs are busy."
-			(isFPR not and: [iv vreg rematInfo isNil and: [iv callCrossCount > 0 and: [iv callCrossCount <= 12 and: [(iv callCrossCost * 2) < iv spillCost]]]]) ifTrue: [
+				((inUse at: r + 1) not and: [(self conflictsWithFixed: r interval: iv) not and: [
+					isColdOnly not or: [usedCalleeGPR includes: r]]]) ifTrue: [^r]].
+			"Fallback cold-call caller-saved allocation when all allowed callee-saved GPRs are busy."
+			(isFPR not and: [iv callCrossCount > 0 and: [iv callCrossCount <= 12 and: [(iv callCrossCost * 2) < iv spillCost or: [isColdOnly and: [(iv callCrossCost * 4) < entryWeight]]]]]) ifTrue: [
 				(hintReg notNil and: [(self isColdCallerGPR: hintReg) and: [(inUse at: hintReg + 1) not and: [(self conflictsWithFixed: hintReg interval: iv) not]]]) ifTrue: [
 					iv vreg callerSavedAcrossCall: true.
 					self assignSpillSlotIfNeeded: iv vreg.
@@ -725,7 +729,8 @@ pickFreeRegFor: iv active: active inactive: inactive isFPR: isFPR
 				((inUse at: r + 1) not and: [(self conflictsWithFixed: r interval: iv) not]) ifTrue: [^r]].
 			pool := isFPR ifTrue: [allocatableCalleeFPR] ifFalse: [allocatableCalleeGPR].
 			pool do: [:r |
-				((inUse at: r + 1) not and: [(self conflictsWithFixed: r interval: iv) not]) ifTrue: [^r]].
+				((inUse at: r + 1) not and: [(self conflictsWithFixed: r interval: iv) not and: [
+					isColdOnly not or: [usedCalleeGPR includes: r]]]) ifTrue: [^r]].
 			^nil]
 !
 resolveHintReg: vr isFPR: isFPR

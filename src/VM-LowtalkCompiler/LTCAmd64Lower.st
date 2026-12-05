@@ -563,10 +563,11 @@ addressRegsOf: mem in: usesArray
 	^regs
 !
 lowerLoad: inst
-	| uses mem dst |
+	| uses mem dst off |
 	dst := self vregFor: inst.
+	off := inst aux isInteger ifTrue: [inst aux] ifFalse: [0].
 	uses := OrderedCollection new: 2.
-	mem := self memFor: inst operands first offset: (inst aux ifNil: [0]) type: inst type uses: uses.
+	mem := self memFor: inst operands first offset: off type: inst type uses: uses.
 	self emit: (inst type == #v128 ifTrue: [#loadX] ifFalse: [#load]) defs: {dst} uses: uses asArray imm: nil aux: mem
 !
 lowerSplat8: inst
@@ -626,8 +627,17 @@ tryLowerReadModifyWrite: inst value: val
 	^true
 !
 lowerAtomicStore: inst
-	"Sequentially consistent store: XCHG (its old value is discarded)."
+	"Relaxed store is a plain aligned mov on x86-64 TSO; seq_cst/release uses XCHG."
 	| val t uses mem tmp |
+	inst aux == #relaxed ifTrue: [
+		val := (inst operands at: 2) resolve.
+		t := val type.
+		uses := OrderedCollection new: 3.
+		uses add: (self ensureValue: val).
+		mem := self memFor: inst operands first offset: 0 type: t uses: uses.
+		self emit: #store defs: #() uses: uses asArray imm: nil aux: mem.
+		self keep: (self addressRegsOf: mem in: uses asArray).
+		^self].
 	val := (inst operands at: 2) resolve.
 	t := val type.
 	uses := OrderedCollection new: 3.
