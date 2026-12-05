@@ -763,9 +763,11 @@ valueNumbers
 						lastStore := stamp]
 					ifFalse: [mem := stamp]].
 			(self isNumbered: nd) ifTrue: [
-				"loads: only since the last safepoint or store that may have written the field"
-				nd op asInt32 = O_LOADFIELD ifTrue: [
-					nd aux2: ((nd aux >= 0 and: [nd aux < 64 and: [(fields at: nd aux) > mem]]) ifTrue: [fields at: nd aux] ifFalse: [mem])].
+				"loads: only since the last safepoint or store that may have written the field; identity/class ops: only since the last safepoint (becomeForward: may extend a forwarder chain)"
+				nd op asInt32 = O_LOADFIELD
+					ifTrue: [nd aux2: ((nd aux >= 0 and: [nd aux < 64 and: [(fields at: nd aux) > mem]]) ifTrue: [fields at: nd aux] ifFalse: [mem])]
+					ifFalse: [
+						(nd op asInt32 = O_EQ or: [nd op asInt32 = O_NE or: [nd op asInt32 = O_CLASSOF or: [nd op asInt32 = O_CLASSIS]]]) ifTrue: [nd aux2: mem]].
 				h := self hashOf: nd.
 				found := -1.
 				"a load of the field the last store wrote, into the same object, nothing that may write it between: the value stored"
@@ -1569,7 +1571,7 @@ hashOf: nd
 	^(((((nd op asInt64 * 31 + nd a) * 31 + nd b) * 31 + nd aux) * 31 + nd aux2) * 31 + nd tcls asInt64) asUInt64 >> 3 bitAnd: 4095
 !
 same: x as: y
-	^x op = y op and: [x a = y a and: [x b = y b and: [x aux = y aux and: [x aux2 = y aux2 and: [x tcls = y tcls and: [x tkind = y tkind]]]]]]
+	^x op = y op and: [x a = y a and: [x b = y b and: [x aux = y aux and: [x aux2 = y aux2 and: [x tcls = y tcls and: [x tkind = y tkind and: [(x flags bitAnd: NF_FOLLOW) = (y flags bitAnd: NF_FOLLOW)]]]]]]]
 !
 computeOrder: entry
 	"Reverse postorder from entry (iterative depth-first search); block rpo numbers, -1 if unreachable."

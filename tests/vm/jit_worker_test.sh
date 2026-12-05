@@ -24,10 +24,10 @@ run() {
 # Timer sampling can tier up an unrelated loop and take back the worker's scratch.
 # Stop it in each process; drive scratch contention explicitly in its own lane.
 run true eager,-inline,-bg 'JitWorkerProof fallback: -2'
-run true eager,-inline,bg 'JitWorkerProof install. JitWorkerProof collections. JitWorkerProof invalidation. JitWorkerProof interleavedDiscards'
+run true eager,-inline,bg 'JitWorkerProof install. JitWorkerProof collections. JitWorkerProof forwarding. JitWorkerProof invalidation. JitWorkerProof interleavedDiscards'
 run true eager,-inline,bg 'JitWorkerProof scratchContention'
 run quit eager,-inline,bg 'JitWorkerProof quitWithJob. Smalltalk quit: 1'
-SAMALTAK_OPT_LIMIT=999999 run true eager,-inline,bg 'JitWorkerProof fallback: -1'
+run true eager,-inline,bg 'JitWorkerProof fallback: -1' env SAMALTAK_OPT_LIMIT=999999
 if [ "$(uname -s)" = Linux ] && command -v taskset >/dev/null 2>&1; then
     cpu=$(awk '/^Cpus_allowed_list:/ {split($2,c,/[-,]/); print c[1]}' /proc/self/status)
     run true eager,-inline,bg 'JitWorkerProof fallback: -1' taskset -c "$cpu"

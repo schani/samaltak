@@ -26,7 +26,7 @@ static int32_t ob_def_count;
 static int32_t ob_def_keys[131072];
 static int32_t ob_def_vals[131072];
 int32_t ob_dep_count;
-oop ob_deps[256];
+oop ob_deps[512];
 int32_t ob_entry_block;
 bool ob_foreign;
 static int32_t ob_foreign_depth;
@@ -72,7 +72,7 @@ static void build_act(int32_t a);
 static bool build_once(oop m);
 static bool can_inline(uint64_t m, int32_t a);
 static int32_t closure_of(int32_t v, int d);
-static int32_t constant(oop v);
+static int32_t constant(oop w);
 static int32_t emit(int32_t pc, int32_t a);
 static int32_t escaping_closure(void);
 static void opt_builder_float_arith(int32_t k, int32_t x, int32_t y, int32_t pc, int32_t a, int32_t r);
@@ -126,6 +126,8 @@ static void add_phi_operands(int32_t phi, int32_t var)
 static int32_t analysis_of(oop m)
 {
     int32_t i;
+    bool r_note_dependency;
+    int32_t i_2;
     int32_t n;
     int32_t base;
     int32_t pc;
@@ -141,13 +143,35 @@ static int32_t analysis_of(oop m)
     int32_t k;
     bool r_saw_int_at;
     feedback_site *site;
-    int i_2;
+    int i_3;
     for (i = 0; i <= ob_ana_count - 1; i++) {
         if (ob_ana_methods[i] == m) {
             return ob_ana_bases[i];
         }
     }
     if (ob_ana_count >= OPT_MAX_ANA) {
+        return -1;
+    }
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        heal_cold_method(m);
+    }
+    garbage_collector_note_method_assets(m);
+    if (!({
+    for (i_2 = 0; i_2 <= ob_dep_count - 1; i_2++) {
+        if (ob_deps[i_2] == m) {
+            r_note_dependency = true;
+            goto exit_note_dependency;
+        }
+    }
+    if (ob_dep_count >= OPT_MAX_DEPS) {
+        r_note_dependency = false;
+        goto exit_note_dependency;
+    }
+    ob_deps[ob_dep_count] = m;
+    ob_dep_count = ob_dep_count + 1;
+    r_note_dependency = true;
+exit_note_dependency:;
+    r_note_dependency; })) {
         return -1;
     }
     if (!analyze(m)) {
@@ -233,8 +257,8 @@ exit_special_index_of:;
         r_saw_int_at = false;
         goto exit_saw_int_at;
     }
-    for (i_2 = 0; i_2 <= 3; i_2++) {
-        if (site->classes[i_2] == cls_smallint) {
+    for (i_3 = 0; i_3 <= 3; i_3++) {
+        if (site->classes[i_3] == cls_smallint) {
             r_saw_int_at = true;
             goto exit_saw_int_at;
         }
@@ -280,6 +304,9 @@ static bool bound_ffi_call(uint64_t m, uint64_t sel, int32_t v, oop cls, int32_t
     int32_t n_2;
     opt_node *nd;
     oop r_class_of;
+    oop r_follow;
+    oop p_2;
+    oop o;
     int32_t r_call_selector;
     int32_t r_add;
     int32_t n_4;
@@ -291,7 +318,11 @@ static bool bound_ffi_call(uint64_t m, uint64_t sel, int32_t v, oop cls, int32_t
     int32_t var;
     int32_t v_2;
     oop m_2;
-    uint64_t o;
+    uint64_t r_bytecodes_of;
+    uint64_t b;
+    uint64_t r_follow_2;
+    uint64_t p_3;
+    uint64_t o_2;
     uint8_t op;
     int64_t r_length_of;
     int32_t var_2;
@@ -333,7 +364,14 @@ exit_note_dependency:;
         goto exit_class_of;
     }
     if ((owner & 7) == 0) {
-        r_class_of = *(uint64_t *)(owner + 8);
+        o = ({
+    p_2 = owner;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)(p_2 + 8)) & FWD_TAG) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p_2;
+    r_follow; });
+        r_class_of = *(uint64_t *)(o + 8);
         goto exit_class_of;
     }
     if ((owner & 7) == 2) {
@@ -377,8 +415,20 @@ exit_class_of:;
         (opt_nodes + n_3)->aux2 = (opt_nodes + n_3)->aux2 | SI_PERFORMED;
     }
     m_2 = (opt_acts + a)->method;
-    o = *(uint64_t *)(m_2 + 16 + 24);
-    op = ((uint8_t *)(o + 16))[pc];
+    o_2 = ({
+    b = *(uint64_t *)(m_2 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b = ({
+    p_3 = b;
+    while (((p_3 & 7) == 0) && (((*(uint64_t *)(p_3 + 8)) & FWD_TAG) != 0)) {
+        p_3 = (*(uint64_t *)(p_3 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_3;
+    r_follow_2; });
+    }
+    r_bytecodes_of = b;
+    r_bytecodes_of; });
+    op = ((uint8_t *)(o_2 + 16))[pc];
     (opt_nodes + n_3)->state = state_act(a, (int32_t)(pc + ({
     if (op < 0x68) {
         r_length_of = 1;
@@ -554,13 +604,25 @@ static void build_act(int32_t a)
     int32_t d;
     int32_t r_skip;
     oop m;
+    uint64_t r_bytecodes_of;
+    uint64_t b_2;
+    uint64_t r_follow;
+    uint64_t p;
     uint64_t o;
     uint8_t op;
     int32_t pc_2;
     oop m_2;
+    uint64_t r_bytecodes_of_2;
+    uint64_t b_3;
+    uint64_t r_follow_2;
+    uint64_t p_2;
     uint64_t o_2;
     int32_t pc_3;
     oop m_3;
+    uint64_t r_bytecodes_of_3;
+    uint64_t b_4;
+    uint64_t r_follow_3;
+    uint64_t p_3;
     uint64_t o_3;
     int64_t r_length_of;
     ac = opt_acts + a;
@@ -586,15 +648,51 @@ static void build_act(int32_t a)
             if (ob_cur_block < 0) {
                 pc = ({
     m = (opt_acts + a)->method;
-    o = *(uint64_t *)(m + 16 + 24);
+    o = ({
+    b_2 = *(uint64_t *)(m + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_2 = ({
+    p = b_2;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_bytecodes_of = b_2;
+    r_bytecodes_of; });
     op = ((uint8_t *)(o + 16))[pc];
     if (op == 0x8F) {
         pc_2 = pc + 4;
         m_2 = (opt_acts + a)->method;
-        o_2 = *(uint64_t *)(m_2 + 16 + 24);
+        o_2 = ({
+    b_3 = *(uint64_t *)(m_2 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_3 = ({
+    p_2 = b_3;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)(p_2 + 8)) & FWD_TAG) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_2;
+    r_follow_2; });
+    }
+    r_bytecodes_of_2 = b_3;
+    r_bytecodes_of_2; });
         pc_3 = pc + 5;
         m_3 = (opt_acts + a)->method;
-        o_3 = *(uint64_t *)(m_3 + 16 + 24);
+        o_3 = ({
+    b_4 = *(uint64_t *)(m_3 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_4 = ({
+    p_3 = b_4;
+    while (((p_3 & 7) == 0) && (((*(uint64_t *)(p_3 + 8)) & FWD_TAG) != 0)) {
+        p_3 = (*(uint64_t *)(p_3 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_3 = p_3;
+    r_follow_3; });
+    }
+    r_bytecodes_of_3 = b_4;
+    r_bytecodes_of_3; });
         r_skip = pc + 6 + (int32_t)((((int64_t)((uint8_t *)(o_2 + 16))[pc_2]) << 8) | ((uint8_t *)(o_3 + 16))[pc_3]);
         goto exit_skip;
     }
@@ -684,6 +782,10 @@ static bool build_once(oop m)
     int32_t n_3;
     bool r_build_osr;
     oop m_2;
+    uint64_t r_bytecodes_of;
+    uint64_t b_3;
+    uint64_t r_follow;
+    uint64_t p;
     uint64_t o;
     uint8_t *bcs;
     int32_t pc;
@@ -721,6 +823,10 @@ static bool build_once(oop m)
     uint64_t o_2;
     int32_t pc_2;
     oop m_3;
+    uint64_t r_bytecodes_of_2;
+    uint64_t b_4;
+    uint64_t r_follow_2;
+    uint64_t p_2;
     uint64_t o_3;
     uint8_t *bcs_2;
     int32_t d;
@@ -740,6 +846,9 @@ static bool build_once(oop m)
     int32_t i_6;
     oop o_4;
     uint64_t bits_6;
+    oop o_5;
+    oop r_follow_3;
+    oop p_3;
     oop r;
     oop cls;
     int32_t v_6;
@@ -771,8 +880,8 @@ static bool build_once(oop m)
     int32_t n_27;
     int32_t n_26;
     int32_t n_28;
-    uint64_t o_5;
     uint64_t o_6;
+    uint64_t o_7;
     int32_t i_9;
     int32_t var_5;
     int32_t i_10;
@@ -851,7 +960,19 @@ static bool build_once(oop m)
     ob_param_slots = ob_valid_slots;
     if (ob_resident) {
         m_2 = (opt_acts + a)->method;
-        o = *(uint64_t *)(m_2 + 16 + 24);
+        o = ({
+    b_3 = *(uint64_t *)(m_2 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_3 = ({
+    p = b_3;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_bytecodes_of = b_3;
+    r_bytecodes_of; });
         bcs = (uint8_t *)(o + 16);
         pc = (opt_acts + a)->startpc;
         end = (opt_acts + a)->endpc;
@@ -1008,7 +1129,19 @@ exit_length_of:;
         o_2 = *(uint64_t *)(v_3 + 16 + 8);
         pc_2 = (int32_t)(((int64_t)o_2) >> 1) - 6;
         m_3 = (opt_acts + a)->method;
-        o_3 = *(uint64_t *)(m_3 + 16 + 24);
+        o_3 = ({
+    b_4 = *(uint64_t *)(m_3 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_4 = ({
+    p_2 = b_4;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)(p_2 + 8)) & FWD_TAG) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_2;
+    r_follow_2; });
+    }
+    r_bytecodes_of_2 = b_4;
+    r_bytecodes_of_2; });
         bcs_2 = (uint8_t *)(o_3 + 16);
         if (!((pc_2 >= 0) && (bcs_2[pc_2] == 0x8F))) {
             goto exit_note_closure_in;
@@ -1075,7 +1208,14 @@ exit_frame_ints:;
     if ((ob_frame == NULL) || (!ob_foreign)) {
         goto exit_guard_receiver_class;
     }
-    r = ob_frame->fp[-1];
+    o_5 = ob_frame->fp[-1];
+    r = ({
+    p_3 = o_5;
+    while (((p_3 & 7) == 0) && (((*(uint64_t *)(p_3 + 8)) & FWD_TAG) != 0)) {
+        p_3 = (*(uint64_t *)(p_3 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_3 = p_3;
+    r_follow_3; });
     cls = (r & 7) != 0 ? tag_class[r & 7] : *(uint64_t *)(r + 8);
     if (cls == *(uint64_t *)(ob_root_method + 16 + 8)) {
         goto exit_guard_receiver_class;
@@ -1190,10 +1330,10 @@ exit_build_osr:;
     exit_write_4:;
     }
     if (((opt_acts + a)->num_temps > 0) && ((ob_unit_start == 0) && ({
-    o_5 = *(uint64_t *)(m + 16 + 56);
-    ((o_5 & 1) != 0) && ({
     o_6 = *(uint64_t *)(m + 16 + 56);
-    ((((int64_t)o_6) >> 1) & CM_PRIM_ERROR_FLAG) != 0; }); }))) {
+    ((o_6 & 1) != 0) && ({
+    o_7 = *(uint64_t *)(m + 16 + 56);
+    ((((int64_t)o_7) >> 1) & CM_PRIM_ERROR_FLAG) != 0; }); }))) {
         i_9 = (opt_acts + a)->num_args;
         var_5 = (opt_acts + a)->var_base + i_9;
         i_10 = (opt_acts + a)->num_args;
@@ -1250,10 +1390,18 @@ exit_build_osr:;
 static bool can_inline(uint64_t m, int32_t a)
 {
     int32_t i;
+    uint64_t r_bytecodes_of;
+    uint64_t b;
+    uint64_t r_follow;
+    uint64_t p_2;
     int32_t size;
     int64_t depth;
     int64_t same;
     int32_t p;
+    uint64_t r_bytecodes_of_2;
+    uint64_t b_2;
+    uint64_t r_follow_2;
+    uint64_t p_3;
     uint64_t o;
     uint8_t *bcs;
     int64_t pc;
@@ -1267,7 +1415,19 @@ static bool can_inline(uint64_t m, int32_t a)
             return false;
         }
     }
-    size = (int32_t)byte_size(*(uint64_t *)(m + 16 + 24));
+    size = (int32_t)byte_size(({
+    b = *(uint64_t *)(m + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b = ({
+    p_2 = b;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)(p_2 + 8)) & FWD_TAG) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p_2;
+    r_follow; });
+    }
+    r_bytecodes_of = b;
+    r_bytecodes_of; }));
     if (size > OPT_INLINE_SIZE) {
         return false;
     }
@@ -1290,12 +1450,24 @@ static bool can_inline(uint64_t m, int32_t a)
     if (analysis_of(m) < 0) {
         return false;
     }
-    o = *(uint64_t *)(m + 16 + 24);
+    o = ({
+    b_2 = *(uint64_t *)(m + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_2 = ({
+    p_3 = b_2;
+    while (((p_3 & 7) == 0) && (((*(uint64_t *)(p_3 + 8)) & FWD_TAG) != 0)) {
+        p_3 = (*(uint64_t *)(p_3 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_3;
+    r_follow_2; });
+    }
+    r_bytecodes_of_2 = b_2;
+    r_bytecodes_of_2; });
     bcs = (uint8_t *)(o + 16);
     pc = 0;
     while (pc < size) {
         op = bcs[pc];
-        if ((op == 0x76) || ((op == 0x88) || (((op == 0x81) && (bcs[pc + 1] <= CTX_STACKP)) || ((!((jit_flags & JIT_FLAG_BLOCKS) != 0)) && ((op == 0x7C) || ((op == 0x8F) || ((op >= 0x8A) && (op <= 0x8C)))))))) {
+        if ((op == 0x76) || ((op == 0x88) || (((op == 0x81) && (bcs[pc + 1] <= CTX_STACKP)) || (((op == 0x85) && ((bcs[pc + 1] >= 1) && ((bcs[pc + 1] <= 3) && is_method_or_md_or_root_class(*(uint64_t *)(m + 16 + 8))))) || ((!((jit_flags & JIT_FLAG_BLOCKS) != 0)) && ((op == 0x7C) || ((op == 0x8F) || ((op >= 0x8A) && (op <= 0x8C))))))))) {
             return false;
         }
         pc = pc + ({
@@ -1395,14 +1567,56 @@ static int32_t closure_of(int32_t v, int d)
 }
 
 /* OptBuilder>>constant: */
-static int32_t constant(oop v)
+static int32_t constant(oop w)
 {
+    oop r_follow;
+    oop p;
+    oop v;
+    bool r_note_dependency;
+    int32_t i_2;
     int32_t i;
     int64_t k;
     int32_t n_2;
     int32_t n;
     opt_node *nd;
     int32_t n_3;
+    v = ({
+    p = w;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    if (!(((v & 7) == 0) && (!is_permanently_eager(v)))) {
+        goto exit_note_constant;
+    }
+    if (!({
+    for (i_2 = 0; i_2 <= ob_dep_count - 1; i_2++) {
+        if (ob_deps[i_2] == v) {
+            r_note_dependency = true;
+            goto exit_note_dependency;
+        }
+    }
+    if (ob_dep_count >= OPT_MAX_DEPS) {
+        r_note_dependency = false;
+        goto exit_note_dependency;
+    }
+    ob_deps[ob_dep_count] = v;
+    ob_dep_count = ob_dep_count + 1;
+    r_note_dependency = true;
+exit_note_dependency:;
+    r_note_dependency; })) {
+        if ((!ob_bailed) && (getenv("SAMALTAK_OPT_TRACE") != NULL)) {
+            fprintf(stderr, "opt: bail at pc %d of act %d\n", opt_cur_pc, opt_cur_act);
+        }
+        if ((!ob_bailed) && ((ob_foreign_depth > 0) && (ob_no_foreign_count < 8))) {
+            ob_no_foreign_m[ob_no_foreign_count] = ob_foreign_m[ob_foreign_depth - 1];
+            ob_no_foreign_s[ob_no_foreign_count] = ob_foreign_s[ob_foreign_depth - 1];
+            ob_no_foreign_count = ob_no_foreign_count + 1;
+        }
+        ob_bailed = true;
+    }
+exit_note_constant:;
     i = (int32_t)(((v * 2654435761LL) >> 8) & 255);
     k = 0;
     while ((k < 256) && ((ob_const_nodes[i] >= 0) && (ob_const_vals[i] != v))) {
@@ -1453,6 +1667,10 @@ static int32_t constant(oop v)
 static int32_t emit(int32_t pc, int32_t a)
 {
     oop m;
+    uint64_t r_bytecodes_of;
+    uint64_t b;
+    uint64_t r_follow;
+    uint64_t p;
     uint64_t o;
     uint8_t op;
     int32_t d;
@@ -1461,6 +1679,10 @@ static int32_t emit(int32_t pc, int32_t a)
     opt_act *ac;
     uint64_t r_live_slots_at;
     oop m_2;
+    uint64_t r_bytecodes_of_2;
+    uint64_t b_2;
+    uint64_t r_follow_2;
+    uint64_t p_2;
     oop o_2;
     oop o_3;
     int32_t var;
@@ -1484,6 +1706,10 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_8;
     int i_2;
     oop m_3;
+    uint64_t r_literals_of;
+    uint64_t l;
+    uint64_t r_follow_3;
+    uint64_t p_3;
     uint64_t o_5;
     int32_t v_4;
     int32_t var_4;
@@ -1493,6 +1719,10 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_11;
     int i_3;
     oop m_4;
+    uint64_t r_literals_of_2;
+    uint64_t l_2;
+    uint64_t r_follow_4;
+    uint64_t p_4;
     uint64_t o_6;
     uint64_t assoc;
     int32_t r_global;
@@ -1502,11 +1732,14 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_14;
     int32_t n_13;
     int32_t v_5;
+    uint64_t o_8;
+    uint64_t r_follow_5;
+    uint64_t p_5;
     uint64_t c;
     bool r_is_behavior;
-    uint64_t o_8;
-    uint64_t m_5;
     uint64_t o_9;
+    uint64_t m_5;
+    uint64_t o_10;
     int32_t r_add_6;
     int32_t n_15;
     int32_t n_12;
@@ -1591,16 +1824,28 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_48;
     int32_t pc_2;
     oop m_6;
-    uint64_t o_10;
+    uint64_t r_bytecodes_of_3;
+    uint64_t b_3;
+    uint64_t r_follow_6;
+    uint64_t p_6;
+    uint64_t o_11;
     uint8_t i_8;
     opt_act *ac_2;
     uint64_t r_live_slots_at_2;
     oop m_7;
-    oop o_11;
+    uint64_t r_bytecodes_of_4;
+    uint64_t b_4;
+    uint64_t r_follow_7;
+    uint64_t p_7;
     oop o_12;
+    oop o_13;
     int32_t pc_3;
     oop m_8;
-    uint64_t o_13;
+    uint64_t r_bytecodes_of_5;
+    uint64_t b_5;
+    uint64_t r_follow_8;
+    uint64_t p_8;
+    uint64_t o_14;
     uint8_t i_9;
     int32_t var_19;
     int32_t v_17;
@@ -1611,12 +1856,20 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_55;
     int32_t pc_4;
     oop m_9;
-    uint64_t o_14;
+    uint64_t r_bytecodes_of_6;
+    uint64_t b_6;
+    uint64_t r_follow_9;
+    uint64_t p_9;
+    uint64_t o_15;
     int32_t pc_5;
     oop m_10;
-    uint64_t o_15;
+    uint64_t r_bytecodes_of_7;
+    uint64_t b_7;
+    uint64_t r_follow_10;
+    uint64_t p_10;
+    uint64_t o_16;
     uint8_t i_10;
-    int32_t o_16;
+    int32_t o_17;
     int32_t r_load_field_3;
     int32_t r_add_21;
     int32_t n_57;
@@ -1629,10 +1882,18 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_60;
     int32_t pc_6;
     oop m_11;
-    uint64_t o_17;
+    uint64_t r_bytecodes_of_8;
+    uint64_t b_8;
+    uint64_t r_follow_11;
+    uint64_t p_11;
+    uint64_t o_18;
     uint8_t i_11;
     oop m_12;
-    uint64_t o_18;
+    uint64_t r_literals_of_3;
+    uint64_t l_3;
+    uint64_t r_follow_12;
+    uint64_t p_12;
+    uint64_t o_19;
     int32_t v_19;
     int32_t var_22;
     int32_t r_add_23;
@@ -1641,23 +1902,34 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_63;
     int32_t pc_7;
     oop m_13;
-    uint64_t o_19;
+    uint64_t r_bytecodes_of_9;
+    uint64_t b_9;
+    uint64_t r_follow_13;
+    uint64_t p_13;
+    uint64_t o_20;
     uint8_t i_12;
     oop m_14;
-    uint64_t o_20;
+    uint64_t r_literals_of_4;
+    uint64_t l_4;
+    uint64_t r_follow_14;
+    uint64_t p_14;
+    uint64_t o_21;
     uint64_t assoc_2;
     int32_t r_global_2;
-    int32_t o_21;
+    int32_t o_22;
     int32_t r_load_field_4;
     int32_t r_add_24;
     int32_t n_66;
     int32_t n_65;
     int32_t v_20;
+    uint64_t o_23;
+    uint64_t r_follow_15;
+    uint64_t p_15;
     uint64_t c_2;
     bool r_is_behavior_2;
-    uint64_t o_22;
+    uint64_t o_24;
     uint64_t m_15;
-    uint64_t o_23;
+    uint64_t o_25;
     int32_t r_add_25;
     int32_t n_67;
     int32_t n_64;
@@ -1669,7 +1941,11 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_70;
     int32_t pc_8;
     oop m_16;
-    uint64_t o_24;
+    uint64_t r_bytecodes_of_10;
+    uint64_t b_10;
+    uint64_t r_follow_16;
+    uint64_t p_16;
+    uint64_t o_26;
     uint8_t i_13;
     int32_t var_24;
     int32_t i_14;
@@ -1681,10 +1957,15 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_73;
     int32_t pc_9;
     oop m_17;
-    uint64_t o_25;
-    uint8_t i_15;
-    int32_t o_26;
-    int32_t i_16;
+    uint64_t r_bytecodes_of_11;
+    uint64_t b_11;
+    uint64_t r_follow_17;
+    uint64_t p_17;
+    uint64_t o_27;
+    uint8_t idx;
+    oop o_28;
+    int32_t o_29;
+    int32_t i_15;
     int32_t var_26;
     int32_t v_23;
     int32_t s;
@@ -1696,12 +1977,20 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_74;
     int32_t pc_10;
     oop m_18;
-    uint64_t o_27;
-    uint8_t i_17;
+    uint64_t r_bytecodes_of_12;
+    uint64_t b_12;
+    uint64_t r_follow_18;
+    uint64_t p_18;
+    uint64_t o_30;
+    uint8_t i_16;
     oop m_19;
-    uint64_t o_28;
-    int32_t o_29;
-    int32_t i_18;
+    uint64_t r_literals_of_5;
+    uint64_t l_5;
+    uint64_t r_follow_19;
+    uint64_t p_19;
+    uint64_t o_31;
+    int32_t o_32;
+    int32_t i_17;
     int32_t var_27;
     int32_t v_24;
     int32_t r_2;
@@ -1712,10 +2001,14 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_76;
     int32_t pc_11;
     oop m_20;
-    uint64_t o_30;
-    uint8_t i_19;
+    uint64_t r_bytecodes_of_13;
+    uint64_t b_13;
+    uint64_t r_follow_20;
+    uint64_t p_20;
+    uint64_t o_33;
+    uint8_t i_18;
     int32_t var_28;
-    int32_t i_20;
+    int32_t i_19;
     int32_t var_29;
     int32_t v_25;
     int32_t r_add_30;
@@ -1725,12 +2018,20 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t pc_12;
     int32_t r_int16_at;
     oop m_21;
-    uint64_t o_31;
-    uint8_t *p;
+    uint64_t r_bytecodes_of_14;
+    uint64_t b_14;
+    uint64_t r_follow_21;
+    uint64_t p_22;
+    uint64_t o_34;
+    uint8_t *p_21;
     int32_t t;
-    int32_t b;
+    int32_t b_15;
     oop m_22;
-    uint64_t o_32;
+    uint64_t r_bytecodes_of_15;
+    uint64_t b_16;
+    uint64_t r_follow_22;
+    uint64_t p_23;
+    uint64_t o_35;
     int32_t d_2;
     int32_t r_add_31;
     int32_t n_82;
@@ -1740,16 +2041,24 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_84;
     int32_t n_83;
     oop m_23;
-    uint64_t o_33;
+    uint64_t r_bytecodes_of_16;
+    uint64_t b_17;
+    uint64_t r_follow_23;
+    uint64_t p_24;
+    uint64_t o_36;
     uint8_t op_2;
     int32_t pc_13;
     int32_t r_int16_at_2;
     oop m_24;
-    uint64_t o_34;
-    uint8_t *p_2;
+    uint64_t r_bytecodes_of_17;
+    uint64_t b_18;
+    uint64_t r_follow_24;
+    uint64_t p_26;
+    uint64_t o_37;
+    uint8_t *p_25;
     int32_t t_2;
     int32_t d_4;
-    int32_t i_21;
+    int32_t i_20;
     int32_t var_30;
     int32_t v_26;
     bool back;
@@ -1759,9 +2068,13 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t k_3;
     int32_t n_87;
     uint64_t c_3;
-    int32_t b_2;
+    int32_t b_19;
     oop m_25;
-    uint64_t o_35;
+    uint64_t r_bytecodes_of_18;
+    uint64_t b_20;
+    uint64_t r_follow_25;
+    uint64_t p_27;
+    uint64_t o_38;
     int32_t d_5;
     int32_t r_add_33;
     int32_t n_89;
@@ -1776,9 +2089,13 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t r_add_35;
     int32_t n_92;
     int32_t n_93;
-    int32_t b_3;
+    int32_t b_21;
     oop m_26;
-    uint64_t o_36;
+    uint64_t r_bytecodes_of_19;
+    uint64_t b_22;
+    uint64_t r_follow_26;
+    uint64_t p_28;
+    uint64_t o_39;
     int32_t d_7;
     int32_t r_add_36;
     int32_t n_95;
@@ -1790,8 +2107,12 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t pc_14;
     int32_t r_int16_at_3;
     oop m_27;
-    uint64_t o_37;
-    uint8_t *p_3;
+    uint64_t r_bytecodes_of_20;
+    uint64_t b_23;
+    uint64_t r_follow_27;
+    uint64_t p_30;
+    uint64_t o_40;
+    uint8_t *p_29;
     int32_t v_27;
     int32_t v_28;
     int32_t var_31;
@@ -1801,27 +2122,47 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_100;
     int32_t kind;
     oop m_28;
-    uint64_t o_38;
+    uint64_t r_bytecodes_of_21;
+    uint64_t b_24;
+    uint64_t r_follow_28;
+    uint64_t p_31;
+    uint64_t o_41;
     uint8_t op_3;
     int32_t argc;
-    int i_22;
+    int i_21;
     oop m_29;
-    uint64_t o_39;
+    uint64_t r_literals_of_6;
+    uint64_t l_6;
+    uint64_t r_follow_29;
+    uint64_t p_32;
+    uint64_t o_42;
     uint64_t sel;
     int32_t pc_15;
     oop m_30;
-    uint64_t o_40;
+    uint64_t r_bytecodes_of_22;
+    uint64_t b_25;
+    uint64_t r_follow_30;
+    uint64_t p_33;
+    uint64_t o_43;
     int32_t pc_16;
     oop m_31;
-    uint64_t o_41;
-    uint8_t i_23;
+    uint64_t r_bytecodes_of_23;
+    uint64_t b_26;
+    uint64_t r_follow_31;
+    uint64_t p_34;
+    uint64_t o_44;
+    uint8_t i_22;
     oop m_32;
-    uint64_t o_42;
+    uint64_t r_literals_of_7;
+    uint64_t l_7;
+    uint64_t r_follow_32;
+    uint64_t p_35;
+    uint64_t o_45;
     int32_t r_3;
     bool r_is_value_selector;
     int64_t n_101;
-    uint8_t *b_4;
-    int64_t i_24;
+    uint8_t *b_27;
+    int64_t i_23;
     int32_t var_32;
     int32_t v_29;
     bool r_is_closure;
@@ -1831,27 +2172,31 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t var_34;
     bool r_is_value_selector_2;
     int64_t n_103;
-    uint8_t *b_5;
-    int64_t i_25;
+    uint8_t *b_28;
+    int64_t i_24;
     int32_t var_35;
     int32_t d_9;
     int32_t var_36;
     bool r_is_value_selector_3;
     int64_t n_104;
-    uint8_t *b_6;
-    int64_t i_26;
+    uint8_t *b_29;
+    int64_t i_25;
     int32_t var_37;
     int32_t r_add_39;
     int32_t n_106;
     int32_t n_105;
     int32_t args;
+    int32_t i_26;
     int32_t i_27;
     int32_t i_28;
-    int32_t i_29;
     int32_t var_38;
     int32_t v_30;
     oop m_33;
-    uint64_t o_43;
+    uint64_t r_bytecodes_of_24;
+    uint64_t b_30;
+    uint64_t r_follow_33;
+    uint64_t p_36;
+    uint64_t o_46;
     uint8_t op_4;
     int64_t r_length_of_2;
     int32_t var_39;
@@ -1860,48 +2205,88 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_107;
     int32_t n_109;
     oop m_34;
-    uint64_t o_44;
+    uint64_t r_bytecodes_of_25;
+    uint64_t b_31;
+    uint64_t r_follow_34;
+    uint64_t p_37;
+    uint64_t o_47;
     uint8_t op_5;
     int32_t d_10;
     int32_t pc_17;
     oop m_35;
-    uint64_t o_45;
-    uint8_t i_30;
+    uint64_t r_bytecodes_of_26;
+    uint64_t b_32;
+    uint64_t r_follow_35;
+    uint64_t p_38;
+    uint64_t o_48;
+    uint8_t i_29;
     opt_act *ac_3;
     uint64_t r_live_slots_at_3;
     oop m_36;
-    oop o_46;
-    oop o_47;
+    uint64_t r_bytecodes_of_27;
+    uint64_t b_33;
+    uint64_t r_follow_36;
+    uint64_t p_39;
+    oop o_49;
+    oop o_50;
     int32_t pc_18;
     oop m_37;
-    uint64_t o_48;
-    uint8_t i_31;
+    uint64_t r_bytecodes_of_28;
+    uint64_t b_34;
+    uint64_t r_follow_37;
+    uint64_t p_40;
+    uint64_t o_51;
+    uint8_t i_30;
     int32_t var_40;
     int32_t x;
     int32_t pc_19;
     oop m_38;
-    uint64_t o_49;
-    uint8_t i_32;
+    uint64_t r_bytecodes_of_29;
+    uint64_t b_35;
+    uint64_t r_follow_38;
+    uint64_t p_41;
+    uint64_t o_52;
+    uint8_t i_31;
     opt_act *ac_4;
     uint64_t r_live_slots_at_4;
     oop m_39;
-    oop o_50;
-    oop o_51;
+    uint64_t r_bytecodes_of_30;
+    uint64_t b_36;
+    uint64_t r_follow_39;
+    uint64_t p_42;
+    oop o_53;
+    oop o_54;
     int32_t pc_20;
     oop m_40;
-    uint64_t o_52;
-    uint8_t i_33;
+    uint64_t r_bytecodes_of_31;
+    uint64_t b_37;
+    uint64_t r_follow_40;
+    uint64_t p_43;
+    uint64_t o_55;
+    uint8_t i_32;
     int32_t var_41;
     int32_t y;
     int32_t pc_21;
     oop m_41;
-    uint64_t o_53;
-    uint8_t i_34;
+    uint64_t r_bytecodes_of_32;
+    uint64_t b_38;
+    uint64_t r_follow_41;
+    uint64_t p_44;
+    uint64_t o_56;
+    uint8_t i_33;
     oop m_42;
-    uint64_t o_54;
+    uint64_t r_literals_of_8;
+    uint64_t l_8;
+    uint64_t r_follow_42;
+    uint64_t p_45;
+    uint64_t o_57;
     int32_t pc_22;
     oop m_43;
-    uint64_t o_55;
+    uint64_t r_bytecodes_of_33;
+    uint64_t b_39;
+    uint64_t r_follow_43;
+    uint64_t p_46;
+    uint64_t o_58;
     int8_t v_31;
     int32_t var_42;
     int32_t r_add_41;
@@ -1915,15 +2300,19 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_113;
     int32_t n_115;
     oop m_44;
-    uint64_t o_56;
-    uint8_t *p_4;
+    uint64_t r_bytecodes_of_34;
+    uint64_t b_40;
+    uint64_t r_follow_44;
+    uint64_t p_47;
+    uint64_t o_59;
+    uint8_t *p_48;
     int32_t r_special_index_of;
     uint8_t op_6;
     int32_t k_4;
     int32_t argc_2;
     int32_t var_44;
     int32_t x_2;
-    int32_t i_35;
+    int32_t i_34;
     int32_t var_45;
     int32_t y_2;
     int op_7;
@@ -1935,27 +2324,51 @@ static int32_t emit(int32_t pc, int32_t a)
     oop r_known_class_of;
     int32_t n_120;
     opt_node *nd_2;
-    uint64_t o_57;
+    uint64_t o_60;
     oop r_class_of;
+    uint64_t r_follow_45;
+    uint64_t p_49;
+    uint64_t o_61;
     oop r_class_of_2;
+    oop r_follow_46;
+    oop p_50;
+    oop o_62;
     oop r_known_class_of_2;
     int32_t n_121;
     opt_node *nd_3;
-    uint64_t o_58;
+    uint64_t o_63;
     oop r_class_of_3;
+    uint64_t r_follow_47;
+    uint64_t p_51;
+    uint64_t o_64;
     oop r_class_of_4;
+    oop r_follow_48;
+    oop p_52;
+    oop o_65;
     oop r_known_class_of_3;
     int32_t n_122;
     opt_node *nd_4;
-    uint64_t o_59;
+    uint64_t o_66;
     oop r_class_of_5;
+    uint64_t r_follow_49;
+    uint64_t p_53;
+    uint64_t o_67;
     oop r_class_of_6;
+    oop r_follow_50;
+    oop p_54;
+    oop o_68;
     oop r_known_class_of_4;
     int32_t n_123;
     opt_node *nd_5;
-    uint64_t o_60;
+    uint64_t o_69;
     oop r_class_of_7;
+    uint64_t r_follow_51;
+    uint64_t p_55;
+    uint64_t o_70;
     oop r_class_of_8;
+    oop r_follow_52;
+    oop p_56;
+    oop o_71;
     int32_t r_binary;
     int32_t r_add_43;
     int32_t n_125;
@@ -1974,15 +2387,27 @@ static int32_t emit(int32_t pc, int32_t a)
     oop r_known_class_of_5;
     int32_t n_130;
     opt_node *nd_7;
-    uint64_t o_61;
+    uint64_t o_72;
     oop r_class_of_9;
+    uint64_t r_follow_53;
+    uint64_t p_57;
+    uint64_t o_73;
     oop r_class_of_10;
+    oop r_follow_54;
+    oop p_58;
+    oop o_74;
     oop r_known_class_of_6;
     int32_t n_131;
     opt_node *nd_8;
-    uint64_t o_62;
+    uint64_t o_75;
     oop r_class_of_11;
+    uint64_t r_follow_55;
+    uint64_t p_59;
+    uint64_t o_76;
     oop r_class_of_12;
+    oop r_follow_56;
+    oop p_60;
+    oop o_77;
     int32_t v_33;
     int32_t var_47;
     int32_t r_add_45;
@@ -1999,9 +2424,15 @@ static int32_t emit(int32_t pc, int32_t a)
     oop r_known_class_of_7;
     int32_t n_139;
     opt_node *nd_9;
-    uint64_t o_63;
+    uint64_t o_78;
     oop r_class_of_13;
+    uint64_t r_follow_57;
+    uint64_t p_61;
+    uint64_t o_79;
     oop r_class_of_14;
+    oop r_follow_58;
+    oop p_62;
+    oop o_80;
     int32_t var_49;
     oop cls;
     int32_t d_12;
@@ -2022,9 +2453,15 @@ static int32_t emit(int32_t pc, int32_t a)
     oop r_known_class_of_8;
     int32_t n_147;
     opt_node *nd_10;
-    uint64_t o_64;
+    uint64_t o_81;
     oop r_class_of_15;
+    uint64_t r_follow_59;
+    uint64_t p_63;
+    uint64_t o_82;
     oop r_class_of_16;
+    oop r_follow_60;
+    oop p_64;
+    oop o_83;
     int32_t var_50;
     int32_t d_13;
     int32_t s_3;
@@ -2051,27 +2488,51 @@ static int32_t emit(int32_t pc, int32_t a)
     oop r_known_class_of_9;
     int32_t n_158;
     opt_node *nd_11;
-    uint64_t o_65;
+    uint64_t o_84;
     oop r_class_of_17;
+    uint64_t r_follow_61;
+    uint64_t p_65;
+    uint64_t o_85;
     oop r_class_of_18;
+    oop r_follow_62;
+    oop p_66;
+    oop o_86;
     oop r_known_class_of_10;
     int32_t n_159;
     opt_node *nd_12;
-    uint64_t o_66;
+    uint64_t o_87;
     oop r_class_of_19;
+    uint64_t r_follow_63;
+    uint64_t p_67;
+    uint64_t o_88;
     oop r_class_of_20;
+    oop r_follow_64;
+    oop p_68;
+    oop o_89;
     oop r_known_class_of_11;
     int32_t n_160;
     opt_node *nd_13;
-    uint64_t o_67;
+    uint64_t o_90;
     oop r_class_of_21;
+    uint64_t r_follow_65;
+    uint64_t p_69;
+    uint64_t o_91;
     oop r_class_of_22;
+    oop r_follow_66;
+    oop p_70;
+    oop o_92;
     oop r_known_class_of_12;
     int32_t n_161;
     opt_node *nd_14;
-    uint64_t o_68;
+    uint64_t o_93;
     oop r_class_of_23;
+    uint64_t r_follow_67;
+    uint64_t p_71;
+    uint64_t o_94;
     oop r_class_of_24;
+    oop r_follow_68;
+    oop p_72;
+    oop o_95;
     int32_t r_binary_2;
     int32_t r_add_54;
     int32_t n_163;
@@ -2089,14 +2550,14 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_168;
     bool r_saw_only_numbers_at;
     feedback_site *site;
-    int i_36;
+    int i_35;
     oop c_4;
     oop m_45;
     bool r_saw_float_in;
-    int32_t i_37;
+    int32_t i_36;
     bool r_saw_only_ints_at;
     feedback_site *site_2;
-    int i_38;
+    int i_37;
     int32_t d_14;
     int32_t s_4;
     int32_t r_guard_int_3;
@@ -2129,12 +2590,12 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_182;
     int32_t n_181;
     int32_t n_183;
-    oop o_69;
+    oop o_96;
     uint64_t sel_2;
     bool r_is_value_selector_4;
     int64_t n_184;
-    uint8_t *b_7;
-    int64_t i_39;
+    uint8_t *b_41;
+    int64_t i_38;
     int32_t var_54;
     int32_t v_38;
     bool r_is_closure_3;
@@ -2144,27 +2605,31 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t var_56;
     bool r_is_value_selector_5;
     int64_t n_186;
-    uint8_t *b_8;
-    int64_t i_40;
+    uint8_t *b_42;
+    int64_t i_39;
     int32_t var_57;
     int32_t d_15;
     int32_t var_58;
     bool r_is_value_selector_6;
     int64_t n_187;
-    uint8_t *b_9;
-    int64_t i_41;
+    uint8_t *b_43;
+    int64_t i_40;
     int32_t var_59;
     int32_t r_add_62;
     int32_t n_189;
     int32_t n_188;
     int32_t args_2;
+    int32_t i_41;
     int32_t i_42;
     int32_t i_43;
-    int32_t i_44;
     int32_t var_60;
     int32_t v_39;
     oop m_46;
-    uint64_t o_70;
+    uint64_t r_bytecodes_of_35;
+    uint64_t b_44;
+    uint64_t r_follow_69;
+    uint64_t p_73;
+    uint64_t o_97;
     uint8_t op_9;
     int64_t r_length_of_3;
     int32_t var_61;
@@ -2178,7 +2643,7 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t argc_3;
     int32_t var_62;
     int32_t x_3;
-    int32_t i_45;
+    int32_t i_44;
     int32_t var_63;
     int32_t y_4;
     int op_10;
@@ -2190,27 +2655,51 @@ static int32_t emit(int32_t pc, int32_t a)
     oop r_known_class_of_13;
     int32_t n_197;
     opt_node *nd_16;
-    uint64_t o_71;
+    uint64_t o_98;
     oop r_class_of_25;
+    uint64_t r_follow_70;
+    uint64_t p_74;
+    uint64_t o_99;
     oop r_class_of_26;
+    oop r_follow_71;
+    oop p_75;
+    oop o_100;
     oop r_known_class_of_14;
     int32_t n_198;
     opt_node *nd_17;
-    uint64_t o_72;
+    uint64_t o_101;
     oop r_class_of_27;
+    uint64_t r_follow_72;
+    uint64_t p_76;
+    uint64_t o_102;
     oop r_class_of_28;
+    oop r_follow_73;
+    oop p_77;
+    oop o_103;
     oop r_known_class_of_15;
     int32_t n_199;
     opt_node *nd_18;
-    uint64_t o_73;
+    uint64_t o_104;
     oop r_class_of_29;
+    uint64_t r_follow_74;
+    uint64_t p_78;
+    uint64_t o_105;
     oop r_class_of_30;
+    oop r_follow_75;
+    oop p_79;
+    oop o_106;
     oop r_known_class_of_16;
     int32_t n_200;
     opt_node *nd_19;
-    uint64_t o_74;
+    uint64_t o_107;
     oop r_class_of_31;
+    uint64_t r_follow_76;
+    uint64_t p_80;
+    uint64_t o_108;
     oop r_class_of_32;
+    oop r_follow_77;
+    oop p_81;
+    oop o_109;
     int32_t r_binary_5;
     int32_t r_add_64;
     int32_t n_202;
@@ -2229,15 +2718,27 @@ static int32_t emit(int32_t pc, int32_t a)
     oop r_known_class_of_17;
     int32_t n_207;
     opt_node *nd_21;
-    uint64_t o_75;
+    uint64_t o_110;
     oop r_class_of_33;
+    uint64_t r_follow_78;
+    uint64_t p_82;
+    uint64_t o_111;
     oop r_class_of_34;
+    oop r_follow_79;
+    oop p_83;
+    oop o_112;
     oop r_known_class_of_18;
     int32_t n_208;
     opt_node *nd_22;
-    uint64_t o_76;
+    uint64_t o_113;
     oop r_class_of_35;
+    uint64_t r_follow_80;
+    uint64_t p_84;
+    uint64_t o_114;
     oop r_class_of_36;
+    oop r_follow_81;
+    oop p_85;
+    oop o_115;
     int32_t v_41;
     int32_t var_65;
     int32_t r_add_66;
@@ -2254,9 +2755,15 @@ static int32_t emit(int32_t pc, int32_t a)
     oop r_known_class_of_19;
     int32_t n_216;
     opt_node *nd_23;
-    uint64_t o_77;
+    uint64_t o_116;
     oop r_class_of_37;
+    uint64_t r_follow_82;
+    uint64_t p_86;
+    uint64_t o_117;
     oop r_class_of_38;
+    oop r_follow_83;
+    oop p_87;
+    oop o_118;
     int32_t var_67;
     oop cls_2;
     int32_t d_16;
@@ -2277,9 +2784,15 @@ static int32_t emit(int32_t pc, int32_t a)
     oop r_known_class_of_20;
     int32_t n_224;
     opt_node *nd_24;
-    uint64_t o_78;
+    uint64_t o_119;
     oop r_class_of_39;
+    uint64_t r_follow_84;
+    uint64_t p_88;
+    uint64_t o_120;
     oop r_class_of_40;
+    oop r_follow_85;
+    oop p_89;
+    oop o_121;
     int32_t var_68;
     int32_t d_17;
     int32_t s_6;
@@ -2306,27 +2819,51 @@ static int32_t emit(int32_t pc, int32_t a)
     oop r_known_class_of_21;
     int32_t n_235;
     opt_node *nd_25;
-    uint64_t o_79;
+    uint64_t o_122;
     oop r_class_of_41;
+    uint64_t r_follow_86;
+    uint64_t p_90;
+    uint64_t o_123;
     oop r_class_of_42;
+    oop r_follow_87;
+    oop p_91;
+    oop o_124;
     oop r_known_class_of_22;
     int32_t n_236;
     opt_node *nd_26;
-    uint64_t o_80;
+    uint64_t o_125;
     oop r_class_of_43;
+    uint64_t r_follow_88;
+    uint64_t p_92;
+    uint64_t o_126;
     oop r_class_of_44;
+    oop r_follow_89;
+    oop p_93;
+    oop o_127;
     oop r_known_class_of_23;
     int32_t n_237;
     opt_node *nd_27;
-    uint64_t o_81;
+    uint64_t o_128;
     oop r_class_of_45;
+    uint64_t r_follow_90;
+    uint64_t p_94;
+    uint64_t o_129;
     oop r_class_of_46;
+    oop r_follow_91;
+    oop p_95;
+    oop o_130;
     oop r_known_class_of_24;
     int32_t n_238;
     opt_node *nd_28;
-    uint64_t o_82;
+    uint64_t o_131;
     oop r_class_of_47;
+    uint64_t r_follow_92;
+    uint64_t p_96;
+    uint64_t o_132;
     oop r_class_of_48;
+    oop r_follow_93;
+    oop p_97;
+    oop o_133;
     int32_t r_binary_6;
     int32_t r_add_75;
     int32_t n_240;
@@ -2344,14 +2881,14 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_245;
     bool r_saw_only_numbers_at_2;
     feedback_site *site_3;
-    int i_46;
+    int i_45;
     oop c_5;
     oop m_47;
     bool r_saw_float_in_2;
-    int32_t i_47;
+    int32_t i_46;
     bool r_saw_only_ints_at_2;
     feedback_site *site_4;
-    int i_48;
+    int i_47;
     int32_t d_18;
     int32_t s_7;
     int32_t r_guard_int_7;
@@ -2384,12 +2921,12 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_259;
     int32_t n_258;
     int32_t n_260;
-    oop o_83;
+    oop o_134;
     uint64_t sel_3;
     bool r_is_value_selector_7;
     int64_t n_261;
-    uint8_t *b_10;
-    int64_t i_49;
+    uint8_t *b_45;
+    int64_t i_48;
     int32_t var_72;
     int32_t v_46;
     bool r_is_closure_5;
@@ -2399,27 +2936,31 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t var_74;
     bool r_is_value_selector_8;
     int64_t n_263;
-    uint8_t *b_11;
-    int64_t i_50;
+    uint8_t *b_46;
+    int64_t i_49;
     int32_t var_75;
     int32_t d_19;
     int32_t var_76;
     bool r_is_value_selector_9;
     int64_t n_264;
-    uint8_t *b_12;
-    int64_t i_51;
+    uint8_t *b_47;
+    int64_t i_50;
     int32_t var_77;
     int32_t r_add_83;
     int32_t n_266;
     int32_t n_265;
     int32_t args_3;
+    int32_t i_51;
     int32_t i_52;
     int32_t i_53;
-    int32_t i_54;
     int32_t var_78;
     int32_t v_47;
     oop m_48;
-    uint64_t o_84;
+    uint64_t r_bytecodes_of_36;
+    uint64_t b_48;
+    uint64_t r_follow_94;
+    uint64_t p_98;
+    uint64_t o_135;
     uint8_t op_12;
     int64_t r_length_of_4;
     int32_t var_79;
@@ -2430,15 +2971,27 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t r_closure_at;
     int32_t pc_23;
     oop m_49;
-    uint64_t o_85;
+    uint64_t r_bytecodes_of_37;
+    uint64_t b_49;
+    uint64_t r_follow_95;
+    uint64_t p_99;
+    uint64_t o_136;
     uint8_t na;
     int32_t pc_24;
     oop m_50;
-    uint64_t o_86;
+    uint64_t r_bytecodes_of_38;
+    uint64_t b_50;
+    uint64_t r_follow_96;
+    uint64_t p_100;
+    uint64_t o_137;
     uint8_t nt;
     int32_t pc_25;
     oop m_51;
-    uint64_t o_87;
+    uint64_t r_bytecodes_of_39;
+    uint64_t b_51;
+    uint64_t r_follow_97;
+    uint64_t p_101;
+    uint64_t o_138;
     uint8_t fs;
     int32_t r_add_85;
     int32_t n_271;
@@ -2451,22 +3004,42 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_274;
     int32_t pc_26;
     oop m_52;
-    uint64_t o_88;
+    uint64_t r_bytecodes_of_40;
+    uint64_t b_52;
+    uint64_t r_follow_98;
+    uint64_t p_102;
+    uint64_t o_139;
     int32_t pc_27;
     oop m_53;
-    uint64_t o_89;
+    uint64_t r_bytecodes_of_41;
+    uint64_t b_53;
+    uint64_t r_follow_99;
+    uint64_t p_103;
+    uint64_t o_140;
     oop m_54;
-    uint64_t o_90;
+    uint64_t r_bytecodes_of_42;
+    uint64_t b_54;
+    uint64_t r_follow_100;
+    uint64_t p_104;
+    uint64_t o_141;
     uint8_t op_13;
     int32_t t_3;
     int32_t pc_28;
     oop m_55;
-    uint64_t o_91;
+    uint64_t r_bytecodes_of_43;
+    uint64_t b_55;
+    uint64_t r_follow_101;
+    uint64_t p_105;
+    uint64_t o_142;
     int32_t lv;
     int32_t pc_29;
     oop m_56;
-    uint64_t o_92;
-    uint8_t i_55;
+    uint64_t r_bytecodes_of_44;
+    uint64_t b_56;
+    uint64_t r_follow_102;
+    uint64_t p_106;
+    uint64_t o_143;
+    uint8_t i_54;
     int32_t c_6;
     int op_14;
     int rep;
@@ -2478,12 +3051,16 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_278;
     int32_t n_277;
     int32_t n_279;
-    int32_t i_56;
+    int32_t i_55;
     int32_t var_82;
     int32_t pc_30;
     oop m_57;
-    uint64_t o_93;
-    uint8_t i_57;
+    uint64_t r_bytecodes_of_45;
+    uint64_t b_57;
+    uint64_t r_follow_103;
+    uint64_t p_107;
+    uint64_t o_144;
+    uint8_t i_56;
     int32_t c_7;
     int op_15;
     int rep_2;
@@ -2495,12 +3072,16 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_283;
     int32_t n_282;
     int32_t n_284;
-    int32_t i_58;
+    int32_t i_57;
     int32_t var_84;
     int32_t pc_31;
     oop m_58;
-    uint64_t o_94;
-    uint8_t i_59;
+    uint64_t r_bytecodes_of_46;
+    uint64_t b_58;
+    uint64_t r_follow_104;
+    uint64_t p_108;
+    uint64_t o_145;
+    uint8_t i_58;
     int32_t var_85;
     int32_t v_49;
     int32_t var_86;
@@ -2508,19 +3089,23 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_286;
     int32_t n_285;
     int32_t n_287;
-    int32_t i_60;
+    int32_t i_59;
     int32_t var_87;
     int32_t v_48;
     int32_t pc_32;
     oop m_59;
-    uint64_t o_95;
-    uint8_t i_61;
+    uint64_t r_bytecodes_of_47;
+    uint64_t b_59;
+    uint64_t r_follow_105;
+    uint64_t p_109;
+    uint64_t o_146;
+    uint8_t i_60;
     int32_t var_88;
     int32_t r_add_92;
     int32_t n_289;
     int32_t n_288;
     int32_t n_290;
-    int32_t i_62;
+    int32_t i_61;
     int32_t var_89;
     int32_t v_50;
     int32_t h;
@@ -2538,15 +3123,19 @@ static int32_t emit(int32_t pc, int32_t a)
     int32_t n_291;
     int32_t pc_33;
     oop m_60;
-    uint64_t o_96;
+    uint64_t r_bytecodes_of_48;
+    uint64_t b_60;
+    uint64_t r_follow_106;
+    uint64_t p_110;
+    uint64_t o_147;
     int32_t k_7;
     int32_t r_add_96;
     int32_t n_299;
     int32_t n_298;
     int32_t args_4;
+    int32_t i_62;
     int32_t i_63;
     int32_t i_64;
-    int32_t i_65;
     int32_t var_91;
     int32_t v_51;
     int32_t d_20;
@@ -2558,7 +3147,19 @@ static int32_t emit(int32_t pc, int32_t a)
     opt_cur_act = a;
     opt_cur_pc = pc;
     m = (opt_acts + a)->method;
-    o = *(uint64_t *)(m + 16 + 24);
+    o = ({
+    b = *(uint64_t *)(m + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b = ({
+    p = b;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_bytecodes_of = b;
+    r_bytecodes_of; });
     op = ((uint8_t *)(o + 16))[pc];
     d = (int32_t)ob_ana_depth[(opt_acts + a)->ana + pc];
     next = (int32_t)(pc + ({
@@ -2626,7 +3227,19 @@ exit_length_of:;
         if (!(((jit_flags & JIT_FLAG_LIVE) != 0) && ((op >= ac->num_args) && ((op < ac->num_args + ac->num_temps) && ((op < 64) && ((({
     if ((pc < 0) || ({
     m_2 = (opt_acts + a)->method;
-    pc >= (int32_t)byte_size(*(uint64_t *)(m_2 + 16 + 24)); })) {
+    pc >= (int32_t)byte_size(({
+    b_2 = *(uint64_t *)(m_2 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_2 = ({
+    p_2 = b_2;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)(p_2 + 8)) & FWD_TAG) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_2;
+    r_follow_2; });
+    }
+    r_bytecodes_of_2 = b_2;
+    r_bytecodes_of_2; })); })) {
         r_live_slots_at = 18446744073709551615ULL;
         goto exit_live_slots_at;
     }
@@ -2702,7 +3315,19 @@ exit_live_slots_at:;
     if (op < 0x40) {
         i_2 = op - 0x20;
         m_3 = (opt_acts + a)->method;
-        o_5 = *(uint64_t *)(m_3 + 16 + 16);
+        o_5 = ({
+    l = *(uint64_t *)(m_3 + 16 + 16);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        l = ({
+    p_3 = l;
+    while (((p_3 & 7) == 0) && (((*(uint64_t *)(p_3 + 8)) & FWD_TAG) != 0)) {
+        p_3 = (*(uint64_t *)(p_3 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_3 = p_3;
+    r_follow_3; });
+    }
+    r_literals_of = l;
+    r_literals_of; });
         v_4 = constant(*(uint64_t *)(o_5 + 16 + 8 * i_2));
         var_4 = (opt_acts + a)->var_base + d;
         if ((var_4 < OPT_MAX_VARS) && (ob_arg_flags[var_4] == 2)) {
@@ -2723,7 +3348,19 @@ exit_live_slots_at:;
     if (op < 0x60) {
         i_3 = op - 0x40;
         m_4 = (opt_acts + a)->method;
-        o_6 = *(uint64_t *)(m_4 + 16 + 16);
+        o_6 = ({
+    l_2 = *(uint64_t *)(m_4 + 16 + 16);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        l_2 = ({
+    p_4 = l_2;
+    while (((p_4 & 7) == 0) && (((*(uint64_t *)(p_4 + 8)) & FWD_TAG) != 0)) {
+        p_4 = (*(uint64_t *)(p_4 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_4 = p_4;
+    r_follow_4; });
+    }
+    r_literals_of_2 = l_2;
+    r_literals_of_2; });
         assoc = *(uint64_t *)(o_6 + 16 + 8 * i_3);
         v_6 = ({
     o_7 = constant(assoc);
@@ -2737,16 +3374,23 @@ exit_live_slots_at:;
     (opt_nodes + n_13)->aux = ASSOC_VALUE;
     r_load_field_2 = n_13;
     r_load_field_2; });
-    c = *(uint64_t *)(assoc + 16 + 8);
+    o_8 = *(uint64_t *)(assoc + 16 + 8);
+    c = ({
+    p_5 = o_8;
+    while (((p_5 & 7) == 0) && (((*(uint64_t *)(p_5 + 8)) & FWD_TAG) != 0)) {
+        p_5 = (*(uint64_t *)(p_5 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_5 = p_5;
+    r_follow_5; });
     if (!(({
-    if (!((c & 7) == 0)) {
+    if (!(((c & 7) == 0) && (!(((c & 7) == 0) && (((*(uint64_t *)(c + 8)) & FWD_TAG) != 0))))) {
         r_is_behavior = false;
         goto exit_is_behavior;
     }
-    o_8 = *(uint64_t *)(c + 8);
-    m_5 = *(uint64_t *)(o_8 + 8);
-    o_9 = *(uint64_t *)(m_5 + 8);
-    r_is_behavior = m_5 == *(uint64_t *)(o_9 + 8);
+    o_9 = *(uint64_t *)(c + 8);
+    m_5 = *(uint64_t *)(o_9 + 8);
+    o_10 = *(uint64_t *)(m_5 + 8);
+    r_is_behavior = m_5 == *(uint64_t *)(o_10 + 8);
 exit_is_behavior:;
     r_is_behavior; }) && ((flags_at((opt_acts + a)->method, pc) & FB_DEOPT_OTHER) == 0))) {
         r_global = v_5;
@@ -2999,13 +3643,37 @@ exit_global:;
     if (op == 0x80) {
         pc_2 = pc + 1;
         m_6 = (opt_acts + a)->method;
-        o_10 = *(uint64_t *)(m_6 + 16 + 24);
-        i_8 = ((uint8_t *)(o_10 + 16))[pc_2];
+        o_11 = ({
+    b_3 = *(uint64_t *)(m_6 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_3 = ({
+    p_6 = b_3;
+    while (((p_6 & 7) == 0) && (((*(uint64_t *)(p_6 + 8)) & FWD_TAG) != 0)) {
+        p_6 = (*(uint64_t *)(p_6 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_6 = p_6;
+    r_follow_6; });
+    }
+    r_bytecodes_of_3 = b_3;
+    r_bytecodes_of_3; });
+        i_8 = ((uint8_t *)(o_11 + 16))[pc_2];
         ac_2 = opt_acts + a;
         if (!(((jit_flags & JIT_FLAG_LIVE) != 0) && ((i_8 >= ac_2->num_args) && ((i_8 < ac_2->num_args + ac_2->num_temps) && ((i_8 < 64) && ((({
     if ((pc < 0) || ({
     m_7 = (opt_acts + a)->method;
-    pc >= (int32_t)byte_size(*(uint64_t *)(m_7 + 16 + 24)); })) {
+    pc >= (int32_t)byte_size(({
+    b_4 = *(uint64_t *)(m_7 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_4 = ({
+    p_7 = b_4;
+    while (((p_7 & 7) == 0) && (((*(uint64_t *)(p_7 + 8)) & FWD_TAG) != 0)) {
+        p_7 = (*(uint64_t *)(p_7 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_7 = p_7;
+    r_follow_7; });
+    }
+    r_bytecodes_of_4 = b_4;
+    r_bytecodes_of_4; })); })) {
         r_live_slots_at_2 = 18446744073709551615ULL;
         goto exit_live_slots_at_2;
     }
@@ -3015,11 +3683,11 @@ exit_live_slots_at_2:;
             goto exit_check_live_2;
         }
         fputs("samaltak: liveness mismatch ", stderr);
-        o_11 = ac_2->method;
-        print_class_name(*(uint64_t *)(o_11 + 16 + 8), stderr);
-        fputs(">>", stderr);
         o_12 = ac_2->method;
-        print_symbol(*(uint64_t *)(o_12 + 16 + 0), stderr);
+        print_class_name(*(uint64_t *)(o_12 + 16 + 8), stderr);
+        fputs(">>", stderr);
+        o_13 = ac_2->method;
+        print_symbol(*(uint64_t *)(o_13 + 16 + 0), stderr);
         fprintf(stderr, " pc %d slot %d\n", pc, i_8);
         if ((!ob_bailed) && (getenv("SAMALTAK_OPT_TRACE") != NULL)) {
             fprintf(stderr, "opt: bail at pc %d of act %d\n", opt_cur_pc, opt_cur_act);
@@ -3033,8 +3701,20 @@ exit_live_slots_at_2:;
     exit_check_live_2:;
         pc_3 = pc + 1;
         m_8 = (opt_acts + a)->method;
-        o_13 = *(uint64_t *)(m_8 + 16 + 24);
-        i_9 = ((uint8_t *)(o_13 + 16))[pc_3];
+        o_14 = ({
+    b_5 = *(uint64_t *)(m_8 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_5 = ({
+    p_8 = b_5;
+    while (((p_8 & 7) == 0) && (((*(uint64_t *)(p_8 + 8)) & FWD_TAG) != 0)) {
+        p_8 = (*(uint64_t *)(p_8 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_8 = p_8;
+    r_follow_8; });
+    }
+    r_bytecodes_of_5 = b_5;
+    r_bytecodes_of_5; });
+        i_9 = ((uint8_t *)(o_14 + 16))[pc_3];
         var_19 = (opt_acts + a)->var_base + i_9;
         v_17 = opt_builder_read(var_19, ob_cur_block);
         var_20 = (opt_acts + a)->var_base + d;
@@ -3056,20 +3736,44 @@ exit_live_slots_at_2:;
     if ((op == 0x81) && ({
     pc_4 = pc + 1;
     m_9 = (opt_acts + a)->method;
-    o_14 = *(uint64_t *)(m_9 + 16 + 24);
-    ((uint8_t *)(o_14 + 16))[pc_4] > CTX_STACKP; })) {
+    o_15 = ({
+    b_6 = *(uint64_t *)(m_9 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_6 = ({
+    p_9 = b_6;
+    while (((p_9 & 7) == 0) && (((*(uint64_t *)(p_9 + 8)) & FWD_TAG) != 0)) {
+        p_9 = (*(uint64_t *)(p_9 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_9 = p_9;
+    r_follow_9; });
+    }
+    r_bytecodes_of_6 = b_6;
+    r_bytecodes_of_6; });
+    ((uint8_t *)(o_15 + 16))[pc_4] > CTX_STACKP; })) {
         pc_5 = pc + 1;
         m_10 = (opt_acts + a)->method;
-        o_15 = *(uint64_t *)(m_10 + 16 + 24);
-        i_10 = ((uint8_t *)(o_15 + 16))[pc_5];
-        o_16 = (opt_acts + a)->receiver;
+        o_16 = ({
+    b_7 = *(uint64_t *)(m_10 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_7 = ({
+    p_10 = b_7;
+    while (((p_10 & 7) == 0) && (((*(uint64_t *)(p_10 + 8)) & FWD_TAG) != 0)) {
+        p_10 = (*(uint64_t *)(p_10 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_10 = p_10;
+    r_follow_10; });
+    }
+    r_bytecodes_of_7 = b_7;
+    r_bytecodes_of_7; });
+        i_10 = ((uint8_t *)(o_16 + 16))[pc_5];
+        o_17 = (opt_acts + a)->receiver;
         v_18 = ({
     n_56 = ({
     n_57 = new_node(O_LOADFIELD, R_OOP);
     append(n_57, ob_cur_block);
     r_add_21 = n_57;
     r_add_21; });
-    (opt_nodes + n_56)->a = o_16;
+    (opt_nodes + n_56)->a = o_17;
     (opt_nodes + n_56)->aux = i_10;
     r_load_field_3 = n_56;
     r_load_field_3; });
@@ -3092,11 +3796,35 @@ exit_live_slots_at_2:;
     if (op == 0x82) {
         pc_6 = pc + 1;
         m_11 = (opt_acts + a)->method;
-        o_17 = *(uint64_t *)(m_11 + 16 + 24);
-        i_11 = ((uint8_t *)(o_17 + 16))[pc_6];
+        o_18 = ({
+    b_8 = *(uint64_t *)(m_11 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_8 = ({
+    p_11 = b_8;
+    while (((p_11 & 7) == 0) && (((*(uint64_t *)(p_11 + 8)) & FWD_TAG) != 0)) {
+        p_11 = (*(uint64_t *)(p_11 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_11 = p_11;
+    r_follow_11; });
+    }
+    r_bytecodes_of_8 = b_8;
+    r_bytecodes_of_8; });
+        i_11 = ((uint8_t *)(o_18 + 16))[pc_6];
         m_12 = (opt_acts + a)->method;
-        o_18 = *(uint64_t *)(m_12 + 16 + 16);
-        v_19 = constant(*(uint64_t *)(o_18 + 16 + 8 * i_11));
+        o_19 = ({
+    l_3 = *(uint64_t *)(m_12 + 16 + 16);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        l_3 = ({
+    p_12 = l_3;
+    while (((p_12 & 7) == 0) && (((*(uint64_t *)(p_12 + 8)) & FWD_TAG) != 0)) {
+        p_12 = (*(uint64_t *)(p_12 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_12 = p_12;
+    r_follow_12; });
+    }
+    r_literals_of_3 = l_3;
+    r_literals_of_3; });
+        v_19 = constant(*(uint64_t *)(o_19 + 16 + 8 * i_11));
         var_22 = (opt_acts + a)->var_base + d;
         if ((var_22 < OPT_MAX_VARS) && (ob_arg_flags[var_22] == 2)) {
             n_61 = ({
@@ -3116,33 +3844,64 @@ exit_live_slots_at_2:;
     if (op == 0x83) {
         pc_7 = pc + 1;
         m_13 = (opt_acts + a)->method;
-        o_19 = *(uint64_t *)(m_13 + 16 + 24);
-        i_12 = ((uint8_t *)(o_19 + 16))[pc_7];
+        o_20 = ({
+    b_9 = *(uint64_t *)(m_13 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_9 = ({
+    p_13 = b_9;
+    while (((p_13 & 7) == 0) && (((*(uint64_t *)(p_13 + 8)) & FWD_TAG) != 0)) {
+        p_13 = (*(uint64_t *)(p_13 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_13 = p_13;
+    r_follow_13; });
+    }
+    r_bytecodes_of_9 = b_9;
+    r_bytecodes_of_9; });
+        i_12 = ((uint8_t *)(o_20 + 16))[pc_7];
         m_14 = (opt_acts + a)->method;
-        o_20 = *(uint64_t *)(m_14 + 16 + 16);
-        assoc_2 = *(uint64_t *)(o_20 + 16 + 8 * i_12);
+        o_21 = ({
+    l_4 = *(uint64_t *)(m_14 + 16 + 16);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        l_4 = ({
+    p_14 = l_4;
+    while (((p_14 & 7) == 0) && (((*(uint64_t *)(p_14 + 8)) & FWD_TAG) != 0)) {
+        p_14 = (*(uint64_t *)(p_14 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_14 = p_14;
+    r_follow_14; });
+    }
+    r_literals_of_4 = l_4;
+    r_literals_of_4; });
+        assoc_2 = *(uint64_t *)(o_21 + 16 + 8 * i_12);
         v_21 = ({
-    o_21 = constant(assoc_2);
+    o_22 = constant(assoc_2);
     v_20 = ({
     n_65 = ({
     n_66 = new_node(O_LOADFIELD, R_OOP);
     append(n_66, ob_cur_block);
     r_add_24 = n_66;
     r_add_24; });
-    (opt_nodes + n_65)->a = o_21;
+    (opt_nodes + n_65)->a = o_22;
     (opt_nodes + n_65)->aux = ASSOC_VALUE;
     r_load_field_4 = n_65;
     r_load_field_4; });
-    c_2 = *(uint64_t *)(assoc_2 + 16 + 8);
+    o_23 = *(uint64_t *)(assoc_2 + 16 + 8);
+    c_2 = ({
+    p_15 = o_23;
+    while (((p_15 & 7) == 0) && (((*(uint64_t *)(p_15 + 8)) & FWD_TAG) != 0)) {
+        p_15 = (*(uint64_t *)(p_15 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_15 = p_15;
+    r_follow_15; });
     if (!(({
-    if (!((c_2 & 7) == 0)) {
+    if (!(((c_2 & 7) == 0) && (!(((c_2 & 7) == 0) && (((*(uint64_t *)(c_2 + 8)) & FWD_TAG) != 0))))) {
         r_is_behavior_2 = false;
         goto exit_is_behavior_2;
     }
-    o_22 = *(uint64_t *)(c_2 + 8);
-    m_15 = *(uint64_t *)(o_22 + 8);
-    o_23 = *(uint64_t *)(m_15 + 8);
-    r_is_behavior_2 = m_15 == *(uint64_t *)(o_23 + 8);
+    o_24 = *(uint64_t *)(c_2 + 8);
+    m_15 = *(uint64_t *)(o_24 + 8);
+    o_25 = *(uint64_t *)(m_15 + 8);
+    r_is_behavior_2 = m_15 == *(uint64_t *)(o_25 + 8);
 exit_is_behavior_2:;
     r_is_behavior_2; }) && ((flags_at((opt_acts + a)->method, pc) & FB_DEOPT_OTHER) == 0))) {
         r_global_2 = v_20;
@@ -3179,8 +3938,20 @@ exit_global_2:;
     if (op == 0x84) {
         pc_8 = pc + 1;
         m_16 = (opt_acts + a)->method;
-        o_24 = *(uint64_t *)(m_16 + 16 + 24);
-        i_13 = ((uint8_t *)(o_24 + 16))[pc_8];
+        o_26 = ({
+    b_10 = *(uint64_t *)(m_16 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_10 = ({
+    p_16 = b_10;
+    while (((p_16 & 7) == 0) && (((*(uint64_t *)(p_16 + 8)) & FWD_TAG) != 0)) {
+        p_16 = (*(uint64_t *)(p_16 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_16 = p_16;
+    r_follow_16; });
+    }
+    r_bytecodes_of_10 = b_10;
+    r_bytecodes_of_10; });
+        i_13 = ((uint8_t *)(o_26 + 16))[pc_8];
         var_24 = (opt_acts + a)->var_base + i_13;
         i_14 = d - 1;
         var_25 = (opt_acts + a)->var_base + i_14;
@@ -3203,11 +3974,37 @@ exit_global_2:;
     if (op == 0x85) {
         pc_9 = pc + 1;
         m_17 = (opt_acts + a)->method;
-        o_25 = *(uint64_t *)(m_17 + 16 + 24);
-        i_15 = ((uint8_t *)(o_25 + 16))[pc_9];
-        o_26 = (opt_acts + a)->receiver;
-        i_16 = d - 1;
-        var_26 = (opt_acts + a)->var_base + i_16;
+        o_27 = ({
+    b_11 = *(uint64_t *)(m_17 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_11 = ({
+    p_17 = b_11;
+    while (((p_17 & 7) == 0) && (((*(uint64_t *)(p_17 + 8)) & FWD_TAG) != 0)) {
+        p_17 = (*(uint64_t *)(p_17 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_17 = p_17;
+    r_follow_17; });
+    }
+    r_bytecodes_of_11 = b_11;
+    r_bytecodes_of_11; });
+        idx = ((uint8_t *)(o_27 + 16))[pc_9];
+        if ((idx >= 1) && ((idx <= 3) && ({
+    o_28 = (opt_acts + a)->method;
+    is_method_or_md_or_root_class(*(uint64_t *)(o_28 + 16 + 8)); }))) {
+            if ((!ob_bailed) && (getenv("SAMALTAK_OPT_TRACE") != NULL)) {
+                fprintf(stderr, "opt: bail at pc %d of act %d\n", opt_cur_pc, opt_cur_act);
+            }
+            if ((!ob_bailed) && ((ob_foreign_depth > 0) && (ob_no_foreign_count < 8))) {
+                ob_no_foreign_m[ob_no_foreign_count] = ob_foreign_m[ob_foreign_depth - 1];
+                ob_no_foreign_s[ob_no_foreign_count] = ob_foreign_s[ob_foreign_depth - 1];
+                ob_no_foreign_count = ob_no_foreign_count + 1;
+            }
+            ob_bailed = true;
+            return next;
+        }
+        o_29 = (opt_acts + a)->receiver;
+        i_15 = d - 1;
+        var_26 = (opt_acts + a)->var_base + i_15;
         v_23 = opt_builder_read(var_26, ob_cur_block);
         s = state_act(a, pc, d, pc);
         if ((ob_checked_block != ob_cur_block) || (ob_checked_epoch != ob_safe_epoch)) {
@@ -3215,7 +4012,7 @@ exit_global_2:;
             ob_checked_block = ob_cur_block;
             ob_checked_epoch = ob_safe_epoch;
         }
-        r = opt_ir_resolve(o_26);
+        r = opt_ir_resolve(o_29);
         st = s;
         for (k = 0; k <= ob_checked_count - 1; k++) {
             if (ob_checked[k] == r) {
@@ -3231,29 +4028,53 @@ exit_global_2:;
     append(n_75, ob_cur_block);
     r_add_28 = n_75;
     r_add_28; });
-        (opt_nodes + n_74)->a = o_26;
+        (opt_nodes + n_74)->a = o_29;
         (opt_nodes + n_74)->b = v_23;
-        (opt_nodes + n_74)->aux = i_15;
+        (opt_nodes + n_74)->aux = idx;
         (opt_nodes + n_74)->state = st;
         return next;
     }
     if ((op == 0x86) || (op == 0x89)) {
         pc_10 = pc + 1;
         m_18 = (opt_acts + a)->method;
-        o_27 = *(uint64_t *)(m_18 + 16 + 24);
-        i_17 = ((uint8_t *)(o_27 + 16))[pc_10];
+        o_30 = ({
+    b_12 = *(uint64_t *)(m_18 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_12 = ({
+    p_18 = b_12;
+    while (((p_18 & 7) == 0) && (((*(uint64_t *)(p_18 + 8)) & FWD_TAG) != 0)) {
+        p_18 = (*(uint64_t *)(p_18 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_18 = p_18;
+    r_follow_18; });
+    }
+    r_bytecodes_of_12 = b_12;
+    r_bytecodes_of_12; });
+        i_16 = ((uint8_t *)(o_30 + 16))[pc_10];
         m_19 = (opt_acts + a)->method;
-        o_28 = *(uint64_t *)(m_19 + 16 + 16);
-        o_29 = constant(*(uint64_t *)(o_28 + 16 + 8 * i_17));
-        i_18 = d - 1;
-        var_27 = (opt_acts + a)->var_base + i_18;
+        o_31 = ({
+    l_5 = *(uint64_t *)(m_19 + 16 + 16);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        l_5 = ({
+    p_19 = l_5;
+    while (((p_19 & 7) == 0) && (((*(uint64_t *)(p_19 + 8)) & FWD_TAG) != 0)) {
+        p_19 = (*(uint64_t *)(p_19 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_19 = p_19;
+    r_follow_19; });
+    }
+    r_literals_of_5 = l_5;
+    r_literals_of_5; });
+        o_32 = constant(*(uint64_t *)(o_31 + 16 + 8 * i_16));
+        i_17 = d - 1;
+        var_27 = (opt_acts + a)->var_base + i_17;
         v_24 = opt_builder_read(var_27, ob_cur_block);
         if ((ob_checked_block != ob_cur_block) || (ob_checked_epoch != ob_safe_epoch)) {
             ob_checked_count = 0;
             ob_checked_block = ob_cur_block;
             ob_checked_epoch = ob_safe_epoch;
         }
-        r_2 = opt_ir_resolve(o_29);
+        r_2 = opt_ir_resolve(o_32);
         st_2 = -1;
         for (k_2 = 0; k_2 <= ob_checked_count - 1; k_2++) {
             if (ob_checked[k_2] == r_2) {
@@ -3269,7 +4090,7 @@ exit_global_2:;
     append(n_77, ob_cur_block);
     r_add_29 = n_77;
     r_add_29; });
-        (opt_nodes + n_76)->a = o_29;
+        (opt_nodes + n_76)->a = o_32;
         (opt_nodes + n_76)->b = v_24;
         (opt_nodes + n_76)->aux = ASSOC_VALUE;
         (opt_nodes + n_76)->state = st_2;
@@ -3278,11 +4099,23 @@ exit_global_2:;
     if (op == 0x87) {
         pc_11 = pc + 1;
         m_20 = (opt_acts + a)->method;
-        o_30 = *(uint64_t *)(m_20 + 16 + 24);
-        i_19 = ((uint8_t *)(o_30 + 16))[pc_11];
-        var_28 = (opt_acts + a)->var_base + i_19;
-        i_20 = d - 1;
-        var_29 = (opt_acts + a)->var_base + i_20;
+        o_33 = ({
+    b_13 = *(uint64_t *)(m_20 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_13 = ({
+    p_20 = b_13;
+    while (((p_20 & 7) == 0) && (((*(uint64_t *)(p_20 + 8)) & FWD_TAG) != 0)) {
+        p_20 = (*(uint64_t *)(p_20 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_20 = p_20;
+    r_follow_20; });
+    }
+    r_bytecodes_of_13 = b_13;
+    r_bytecodes_of_13; });
+        i_18 = ((uint8_t *)(o_33 + 16))[pc_11];
+        var_28 = (opt_acts + a)->var_base + i_18;
+        i_19 = d - 1;
+        var_29 = (opt_acts + a)->var_base + i_19;
         v_25 = opt_builder_read(var_29, ob_cur_block);
         if ((var_28 < OPT_MAX_VARS) && (ob_arg_flags[var_28] == 2)) {
             n_78 = ({
@@ -3303,15 +4136,39 @@ exit_global_2:;
         pc_12 = pc + 1;
         t = pc + 3 + ({
     m_21 = (opt_acts + a)->method;
-    o_31 = *(uint64_t *)(m_21 + 16 + 24);
-    p = (uint8_t *)(o_31 + 16);
-    r_int16_at = (int32_t)(int16_t)(p[pc_12] | (((int64_t)p[pc_12 + 1]) << 8));
+    o_34 = ({
+    b_14 = *(uint64_t *)(m_21 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_14 = ({
+    p_22 = b_14;
+    while (((p_22 & 7) == 0) && (((*(uint64_t *)(p_22 + 8)) & FWD_TAG) != 0)) {
+        p_22 = (*(uint64_t *)(p_22 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_21 = p_22;
+    r_follow_21; });
+    }
+    r_bytecodes_of_14 = b_14;
+    r_bytecodes_of_14; });
+    p_21 = (uint8_t *)(o_34 + 16);
+    r_int16_at = (int32_t)(int16_t)(p_21[pc_12] | (((int64_t)p_21[pc_12 + 1]) << 8));
     r_int16_at; });
-        b = block_at(t, a);
+        b_15 = block_at(t, a);
         if (t <= pc) {
             m_22 = (opt_acts + a)->method;
-            o_32 = *(uint64_t *)(m_22 + 16 + 24);
-            if (((uint8_t *)(o_32 + 16))[pc] == 0x90) {
+            o_35 = ({
+    b_16 = *(uint64_t *)(m_22 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_16 = ({
+    p_23 = b_16;
+    while (((p_23 & 7) == 0) && (((*(uint64_t *)(p_23 + 8)) & FWD_TAG) != 0)) {
+        p_23 = (*(uint64_t *)(p_23 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_22 = p_23;
+    r_follow_22; });
+    }
+    r_bytecodes_of_15 = b_16;
+    r_bytecodes_of_15; });
+            if (((uint8_t *)(o_35 + 16))[pc] == 0x90) {
                 d_2 = (int32_t)ob_ana_depth[(opt_acts + a)->ana + pc];
                 n_81 = ({
     n_82 = new_node(O_CHECKINT, R_NONE);
@@ -3333,26 +4190,50 @@ exit_global_2:;
                 (opt_nodes + n_83)->aux = SP_LOOP;
             }
         }
-        goto_(b);
+        goto_(b_15);
         if ((t <= pc) && (ob_ana_back[(opt_acts + a)->ana + t] == pc)) {
-            seal(b);
+            seal(b_15);
         }
         return next;
     }
     if ((op == 0x91) || (op == 0x92)) {
         m_23 = (opt_acts + a)->method;
-        o_33 = *(uint64_t *)(m_23 + 16 + 24);
-        op_2 = ((uint8_t *)(o_33 + 16))[pc];
+        o_36 = ({
+    b_17 = *(uint64_t *)(m_23 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_17 = ({
+    p_24 = b_17;
+    while (((p_24 & 7) == 0) && (((*(uint64_t *)(p_24 + 8)) & FWD_TAG) != 0)) {
+        p_24 = (*(uint64_t *)(p_24 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_23 = p_24;
+    r_follow_23; });
+    }
+    r_bytecodes_of_16 = b_17;
+    r_bytecodes_of_16; });
+        op_2 = ((uint8_t *)(o_36 + 16))[pc];
         pc_13 = pc + 1;
         t_2 = pc + 3 + ({
     m_24 = (opt_acts + a)->method;
-    o_34 = *(uint64_t *)(m_24 + 16 + 24);
-    p_2 = (uint8_t *)(o_34 + 16);
-    r_int16_at_2 = (int32_t)(int16_t)(p_2[pc_13] | (((int64_t)p_2[pc_13 + 1]) << 8));
+    o_37 = ({
+    b_18 = *(uint64_t *)(m_24 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_18 = ({
+    p_26 = b_18;
+    while (((p_26 & 7) == 0) && (((*(uint64_t *)(p_26 + 8)) & FWD_TAG) != 0)) {
+        p_26 = (*(uint64_t *)(p_26 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_24 = p_26;
+    r_follow_24; });
+    }
+    r_bytecodes_of_17 = b_18;
+    r_bytecodes_of_17; });
+    p_25 = (uint8_t *)(o_37 + 16);
+    r_int16_at_2 = (int32_t)(int16_t)(p_25[pc_13] | (((int64_t)p_25[pc_13 + 1]) << 8));
     r_int16_at_2; });
         d_4 = (int32_t)ob_ana_depth[(opt_acts + a)->ana + pc];
-        i_21 = d_4 - 1;
-        var_30 = (opt_acts + a)->var_base + i_21;
+        i_20 = d_4 - 1;
+        var_30 = (opt_acts + a)->var_base + i_20;
         v_26 = opt_builder_read(var_30, ob_cur_block);
         back = t_2 <= pc;
         fall = block_at(pc + 3, a);
@@ -3364,11 +4245,23 @@ exit_global_2:;
             c_3 = (uint64_t)(opt_nodes + n_87)->aux;
             if ((c_3 == true_oop) || (c_3 == false_oop)) {
                 if (c_3 == true_oop == (op_2 == 0x91)) {
-                    b_2 = block_at(t_2, a);
+                    b_19 = block_at(t_2, a);
                     if (t_2 <= pc) {
                         m_25 = (opt_acts + a)->method;
-                        o_35 = *(uint64_t *)(m_25 + 16 + 24);
-                        if (((uint8_t *)(o_35 + 16))[pc] == 0x90) {
+                        o_38 = ({
+    b_20 = *(uint64_t *)(m_25 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_20 = ({
+    p_27 = b_20;
+    while (((p_27 & 7) == 0) && (((*(uint64_t *)(p_27 + 8)) & FWD_TAG) != 0)) {
+        p_27 = (*(uint64_t *)(p_27 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_25 = p_27;
+    r_follow_25; });
+    }
+    r_bytecodes_of_18 = b_20;
+    r_bytecodes_of_18; });
+                        if (((uint8_t *)(o_38 + 16))[pc] == 0x90) {
                             d_5 = (int32_t)ob_ana_depth[(opt_acts + a)->ana + pc];
                             n_88 = ({
     n_89 = new_node(O_CHECKINT, R_NONE);
@@ -3390,9 +4283,9 @@ exit_global_2:;
                             (opt_nodes + n_90)->aux = SP_LOOP;
                         }
                     }
-                    goto_(b_2);
+                    goto_(b_19);
                     if ((t_2 <= pc) && (ob_ana_back[(opt_acts + a)->ana + t_2] == pc)) {
-                        seal(b_2);
+                        seal(b_19);
                     }
                 } else {
                     goto_(fall);
@@ -3431,11 +4324,23 @@ exit_global_2:;
         ob_cur_block = -1;
         if (back) {
             ob_cur_block = taken;
-            b_3 = block_at(t_2, a);
+            b_21 = block_at(t_2, a);
             if (t_2 <= pc) {
                 m_26 = (opt_acts + a)->method;
-                o_36 = *(uint64_t *)(m_26 + 16 + 24);
-                if (((uint8_t *)(o_36 + 16))[pc] == 0x90) {
+                o_39 = ({
+    b_22 = *(uint64_t *)(m_26 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_22 = ({
+    p_28 = b_22;
+    while (((p_28 & 7) == 0) && (((*(uint64_t *)(p_28 + 8)) & FWD_TAG) != 0)) {
+        p_28 = (*(uint64_t *)(p_28 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_26 = p_28;
+    r_follow_26; });
+    }
+    r_bytecodes_of_19 = b_22;
+    r_bytecodes_of_19; });
+                if (((uint8_t *)(o_39 + 16))[pc] == 0x90) {
                     d_7 = (int32_t)ob_ana_depth[(opt_acts + a)->ana + pc];
                     n_94 = ({
     n_95 = new_node(O_CHECKINT, R_NONE);
@@ -3457,9 +4362,9 @@ exit_global_2:;
                     (opt_nodes + n_96)->aux = SP_LOOP;
                 }
             }
-            goto_(b_3);
+            goto_(b_21);
             if ((t_2 <= pc) && (ob_ana_back[(opt_acts + a)->ana + t_2] == pc)) {
-                seal(b_3);
+                seal(b_21);
             }
         }
     exit_conditional_jump:;
@@ -3469,9 +4374,21 @@ exit_global_2:;
         pc_14 = pc + 1;
         v_27 = ({
     m_27 = (opt_acts + a)->method;
-    o_37 = *(uint64_t *)(m_27 + 16 + 24);
-    p_3 = (uint8_t *)(o_37 + 16);
-    r_int16_at_3 = (int32_t)(int16_t)(p_3[pc_14] | (((int64_t)p_3[pc_14 + 1]) << 8));
+    o_40 = ({
+    b_23 = *(uint64_t *)(m_27 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_23 = ({
+    p_30 = b_23;
+    while (((p_30 & 7) == 0) && (((*(uint64_t *)(p_30 + 8)) & FWD_TAG) != 0)) {
+        p_30 = (*(uint64_t *)(p_30 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_27 = p_30;
+    r_follow_27; });
+    }
+    r_bytecodes_of_20 = b_23;
+    r_bytecodes_of_20; });
+    p_29 = (uint8_t *)(o_40 + 16);
+    r_int16_at_3 = (int32_t)(int16_t)(p_29[pc_14] | (((int64_t)p_29[pc_14 + 1]) << 8));
     r_int16_at_3; });
         v_28 = constant((uint64_t)((((int64_t)v_27) << 1) | 1));
         var_31 = (opt_acts + a)->var_base + d;
@@ -3492,27 +4409,87 @@ exit_global_2:;
     }
     if ((op == 0x8D) || ((op == 0x8E) || ((op >= 0xC0) && (op < 0xF0)))) {
         m_28 = (opt_acts + a)->method;
-        o_38 = *(uint64_t *)(m_28 + 16 + 24);
-        op_3 = ((uint8_t *)(o_38 + 16))[pc];
+        o_41 = ({
+    b_24 = *(uint64_t *)(m_28 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_24 = ({
+    p_31 = b_24;
+    while (((p_31 & 7) == 0) && (((*(uint64_t *)(p_31 + 8)) & FWD_TAG) != 0)) {
+        p_31 = (*(uint64_t *)(p_31 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_28 = p_31;
+    r_follow_28; });
+    }
+    r_bytecodes_of_21 = b_24;
+    r_bytecodes_of_21; });
+        op_3 = ((uint8_t *)(o_41 + 16))[pc];
         if (op_3 >= 0xC0) {
             argc = (int32_t)((op_3 - 0xC0) >> 4);
-            i_22 = op_3 & 15;
+            i_21 = op_3 & 15;
             m_29 = (opt_acts + a)->method;
-            o_39 = *(uint64_t *)(m_29 + 16 + 16);
-            sel = *(uint64_t *)(o_39 + 16 + 8 * i_22);
+            o_42 = ({
+    l_6 = *(uint64_t *)(m_29 + 16 + 16);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        l_6 = ({
+    p_32 = l_6;
+    while (((p_32 & 7) == 0) && (((*(uint64_t *)(p_32 + 8)) & FWD_TAG) != 0)) {
+        p_32 = (*(uint64_t *)(p_32 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_29 = p_32;
+    r_follow_29; });
+    }
+    r_literals_of_6 = l_6;
+    r_literals_of_6; });
+            sel = *(uint64_t *)(o_42 + 16 + 8 * i_21);
             kind = 0;
         } else {
             pc_15 = pc + 2;
             m_30 = (opt_acts + a)->method;
-            o_40 = *(uint64_t *)(m_30 + 16 + 24);
-            argc = (int32_t)((uint8_t *)(o_40 + 16))[pc_15];
+            o_43 = ({
+    b_25 = *(uint64_t *)(m_30 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_25 = ({
+    p_33 = b_25;
+    while (((p_33 & 7) == 0) && (((*(uint64_t *)(p_33 + 8)) & FWD_TAG) != 0)) {
+        p_33 = (*(uint64_t *)(p_33 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_30 = p_33;
+    r_follow_30; });
+    }
+    r_bytecodes_of_22 = b_25;
+    r_bytecodes_of_22; });
+            argc = (int32_t)((uint8_t *)(o_43 + 16))[pc_15];
             pc_16 = pc + 1;
             m_31 = (opt_acts + a)->method;
-            o_41 = *(uint64_t *)(m_31 + 16 + 24);
-            i_23 = ((uint8_t *)(o_41 + 16))[pc_16];
+            o_44 = ({
+    b_26 = *(uint64_t *)(m_31 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_26 = ({
+    p_34 = b_26;
+    while (((p_34 & 7) == 0) && (((*(uint64_t *)(p_34 + 8)) & FWD_TAG) != 0)) {
+        p_34 = (*(uint64_t *)(p_34 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_31 = p_34;
+    r_follow_31; });
+    }
+    r_bytecodes_of_23 = b_26;
+    r_bytecodes_of_23; });
+            i_22 = ((uint8_t *)(o_44 + 16))[pc_16];
             m_32 = (opt_acts + a)->method;
-            o_42 = *(uint64_t *)(m_32 + 16 + 16);
-            sel = *(uint64_t *)(o_42 + 16 + 8 * i_23);
+            o_45 = ({
+    l_7 = *(uint64_t *)(m_32 + 16 + 16);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        l_7 = ({
+    p_35 = l_7;
+    while (((p_35 & 7) == 0) && (((*(uint64_t *)(p_35 + 8)) & FWD_TAG) != 0)) {
+        p_35 = (*(uint64_t *)(p_35 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_32 = p_35;
+    r_follow_32; });
+    }
+    r_literals_of_7 = l_7;
+    r_literals_of_7; });
+            sel = *(uint64_t *)(o_45 + 16 + 8 * i_22);
             kind = op_3 == 0x8E ? 1 : 0;
         }
         r_3 = (int32_t)ob_ana_depth[(opt_acts + a)->ana + pc] - argc - 1;
@@ -3522,8 +4499,8 @@ exit_global_2:;
         goto exit_is_value_selector;
     }
     n_101 = (int64_t)byte_size(sel);
-    b_4 = (uint8_t *)(sel + 16);
-    if (!((n_101 >= 5) && ((b_4[0] == 118) && ((b_4[1] == 97) && ((b_4[2] == 108) && ((b_4[3] == 117) && (b_4[4] == 101))))))) {
+    b_27 = (uint8_t *)(sel + 16);
+    if (!((n_101 >= 5) && ((b_27[0] == 118) && ((b_27[1] == 97) && ((b_27[2] == 108) && ((b_27[3] == 117) && (b_27[4] == 101))))))) {
         r_is_value_selector = false;
         goto exit_is_value_selector;
     }
@@ -3535,8 +4512,8 @@ exit_global_2:;
         r_is_value_selector = false;
         goto exit_is_value_selector;
     }
-    for (i_24 = 0; i_24 <= n_101 / 6 - 1; i_24++) {
-        if (!((b_4[6 * i_24] == 118) && (b_4[6 * i_24 + 5] == 58))) {
+    for (i_23 = 0; i_23 <= n_101 / 6 - 1; i_23++) {
+        if (!((b_27[6 * i_23] == 118) && (b_27[6 * i_23 + 5] == 58))) {
             r_is_value_selector = false;
             goto exit_is_value_selector;
         }
@@ -3562,8 +4539,8 @@ exit_is_value_selector:;
         goto exit_is_value_selector_2;
     }
     n_103 = (int64_t)byte_size(sel);
-    b_5 = (uint8_t *)(sel + 16);
-    if (!((n_103 >= 5) && ((b_5[0] == 118) && ((b_5[1] == 97) && ((b_5[2] == 108) && ((b_5[3] == 117) && (b_5[4] == 101))))))) {
+    b_28 = (uint8_t *)(sel + 16);
+    if (!((n_103 >= 5) && ((b_28[0] == 118) && ((b_28[1] == 97) && ((b_28[2] == 108) && ((b_28[3] == 117) && (b_28[4] == 101))))))) {
         r_is_value_selector_2 = false;
         goto exit_is_value_selector_2;
     }
@@ -3575,8 +4552,8 @@ exit_is_value_selector:;
         r_is_value_selector_2 = false;
         goto exit_is_value_selector_2;
     }
-    for (i_25 = 0; i_25 <= n_103 / 6 - 1; i_25++) {
-        if (!((b_5[6 * i_25] == 118) && (b_5[6 * i_25 + 5] == 58))) {
+    for (i_24 = 0; i_24 <= n_103 / 6 - 1; i_24++) {
+        if (!((b_28[6 * i_24] == 118) && (b_28[6 * i_24 + 5] == 58))) {
             r_is_value_selector_2 = false;
             goto exit_is_value_selector_2;
         }
@@ -3596,8 +4573,8 @@ exit_is_value_selector_2:;
         goto exit_is_value_selector_3;
     }
     n_104 = (int64_t)byte_size(sel);
-    b_6 = (uint8_t *)(sel + 16);
-    if (!((n_104 >= 5) && ((b_6[0] == 118) && ((b_6[1] == 97) && ((b_6[2] == 108) && ((b_6[3] == 117) && (b_6[4] == 101))))))) {
+    b_29 = (uint8_t *)(sel + 16);
+    if (!((n_104 >= 5) && ((b_29[0] == 118) && ((b_29[1] == 97) && ((b_29[2] == 108) && ((b_29[3] == 117) && (b_29[4] == 101))))))) {
         r_is_value_selector_3 = false;
         goto exit_is_value_selector_3;
     }
@@ -3609,8 +4586,8 @@ exit_is_value_selector_2:;
         r_is_value_selector_3 = false;
         goto exit_is_value_selector_3;
     }
-    for (i_26 = 0; i_26 <= n_104 / 6 - 1; i_26++) {
-        if (!((b_6[6 * i_26] == 118) && (b_6[6 * i_26 + 5] == 58))) {
+    for (i_25 = 0; i_25 <= n_104 / 6 - 1; i_25++) {
+        if (!((b_29[6 * i_25] == 118) && (b_29[6 * i_25 + 5] == 58))) {
             r_is_value_selector_3 = false;
             goto exit_is_value_selector_3;
         }
@@ -3641,12 +4618,12 @@ exit_is_value_selector_3:;
     r_add_39; });
         ob_safe_epoch = ob_safe_epoch + 1;
         args = alloc_operands(argc + 1);
-        for (i_27 = 0; i_27 <= argc; i_27++) {
-            i_28 = args + i_27;
-            i_29 = r_3 + i_27;
-            var_38 = (opt_acts + a)->var_base + i_29;
+        for (i_26 = 0; i_26 <= argc; i_26++) {
+            i_27 = args + i_26;
+            i_28 = r_3 + i_26;
+            var_38 = (opt_acts + a)->var_base + i_28;
             v_30 = opt_builder_read(var_38, ob_cur_block);
-            opt_operands[i_28] = v_30;
+            opt_operands[i_27] = v_30;
         }
         (opt_nodes + n_105)->args = args;
         (opt_nodes + n_105)->nargs = (uint16_t)(argc + 1);
@@ -3656,8 +4633,20 @@ exit_is_value_selector_3:;
             (opt_nodes + n_105)->aux2 = (opt_nodes + n_105)->aux2 | SI_PERFORMED;
         }
         m_33 = (opt_acts + a)->method;
-        o_43 = *(uint64_t *)(m_33 + 16 + 24);
-        op_4 = ((uint8_t *)(o_43 + 16))[pc];
+        o_46 = ({
+    b_30 = *(uint64_t *)(m_33 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_30 = ({
+    p_36 = b_30;
+    while (((p_36 & 7) == 0) && (((*(uint64_t *)(p_36 + 8)) & FWD_TAG) != 0)) {
+        p_36 = (*(uint64_t *)(p_36 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_33 = p_36;
+    r_follow_33; });
+    }
+    r_bytecodes_of_24 = b_30;
+    r_bytecodes_of_24; });
+        op_4 = ((uint8_t *)(o_46 + 16))[pc];
         (opt_nodes + n_105)->state = state_act(a, (int32_t)(pc + ({
     if (op_4 < 0x68) {
         r_length_of_2 = 1;
@@ -3737,33 +4726,69 @@ exit_length_of_2:;
     }
     if (((op >= 0x97) && (op < 0xA0)) || ((op >= 0xF0) && (op < 0xFC))) {
         m_34 = (opt_acts + a)->method;
-        o_44 = *(uint64_t *)(m_34 + 16 + 24);
-        op_5 = ((uint8_t *)(o_44 + 16))[pc];
+        o_47 = ({
+    b_31 = *(uint64_t *)(m_34 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_31 = ({
+    p_37 = b_31;
+    while (((p_37 & 7) == 0) && (((*(uint64_t *)(p_37 + 8)) & FWD_TAG) != 0)) {
+        p_37 = (*(uint64_t *)(p_37 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_34 = p_37;
+    r_follow_34; });
+    }
+    r_bytecodes_of_25 = b_31;
+    r_bytecodes_of_25; });
+        op_5 = ((uint8_t *)(o_47 + 16))[pc];
         d_10 = (int32_t)ob_ana_depth[(opt_acts + a)->ana + pc];
         pc_17 = pc + 1;
         m_35 = (opt_acts + a)->method;
-        o_45 = *(uint64_t *)(m_35 + 16 + 24);
-        i_30 = ((uint8_t *)(o_45 + 16))[pc_17];
+        o_48 = ({
+    b_32 = *(uint64_t *)(m_35 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_32 = ({
+    p_38 = b_32;
+    while (((p_38 & 7) == 0) && (((*(uint64_t *)(p_38 + 8)) & FWD_TAG) != 0)) {
+        p_38 = (*(uint64_t *)(p_38 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_35 = p_38;
+    r_follow_35; });
+    }
+    r_bytecodes_of_26 = b_32;
+    r_bytecodes_of_26; });
+        i_29 = ((uint8_t *)(o_48 + 16))[pc_17];
         ac_3 = opt_acts + a;
-        if (!(((jit_flags & JIT_FLAG_LIVE) != 0) && ((i_30 >= ac_3->num_args) && ((i_30 < ac_3->num_args + ac_3->num_temps) && ((i_30 < 64) && ((({
+        if (!(((jit_flags & JIT_FLAG_LIVE) != 0) && ((i_29 >= ac_3->num_args) && ((i_29 < ac_3->num_args + ac_3->num_temps) && ((i_29 < 64) && ((({
     if ((pc < 0) || ({
     m_36 = (opt_acts + a)->method;
-    pc >= (int32_t)byte_size(*(uint64_t *)(m_36 + 16 + 24)); })) {
+    pc >= (int32_t)byte_size(({
+    b_33 = *(uint64_t *)(m_36 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_33 = ({
+    p_39 = b_33;
+    while (((p_39 & 7) == 0) && (((*(uint64_t *)(p_39 + 8)) & FWD_TAG) != 0)) {
+        p_39 = (*(uint64_t *)(p_39 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_36 = p_39;
+    r_follow_36; });
+    }
+    r_bytecodes_of_27 = b_33;
+    r_bytecodes_of_27; })); })) {
         r_live_slots_at_3 = 18446744073709551615ULL;
         goto exit_live_slots_at_3;
     }
     r_live_slots_at_3 = ob_ana_live[(opt_acts + a)->ana + pc];
 exit_live_slots_at_3:;
-    r_live_slots_at_3; }) & (1LL << i_30)) == 0)))))) {
+    r_live_slots_at_3; }) & (1LL << i_29)) == 0)))))) {
             goto exit_check_live_3;
         }
         fputs("samaltak: liveness mismatch ", stderr);
-        o_46 = ac_3->method;
-        print_class_name(*(uint64_t *)(o_46 + 16 + 8), stderr);
+        o_49 = ac_3->method;
+        print_class_name(*(uint64_t *)(o_49 + 16 + 8), stderr);
         fputs(">>", stderr);
-        o_47 = ac_3->method;
-        print_symbol(*(uint64_t *)(o_47 + 16 + 0), stderr);
-        fprintf(stderr, " pc %d slot %d\n", pc, i_30);
+        o_50 = ac_3->method;
+        print_symbol(*(uint64_t *)(o_50 + 16 + 0), stderr);
+        fprintf(stderr, " pc %d slot %d\n", pc, i_29);
         if ((!ob_bailed) && (getenv("SAMALTAK_OPT_TRACE") != NULL)) {
             fprintf(stderr, "opt: bail at pc %d of act %d\n", opt_cur_pc, opt_cur_act);
         }
@@ -3776,35 +4801,71 @@ exit_live_slots_at_3:;
     exit_check_live_3:;
         pc_18 = pc + 1;
         m_37 = (opt_acts + a)->method;
-        o_48 = *(uint64_t *)(m_37 + 16 + 24);
-        i_31 = ((uint8_t *)(o_48 + 16))[pc_18];
-        var_40 = (opt_acts + a)->var_base + i_31;
+        o_51 = ({
+    b_34 = *(uint64_t *)(m_37 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_34 = ({
+    p_40 = b_34;
+    while (((p_40 & 7) == 0) && (((*(uint64_t *)(p_40 + 8)) & FWD_TAG) != 0)) {
+        p_40 = (*(uint64_t *)(p_40 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_37 = p_40;
+    r_follow_37; });
+    }
+    r_bytecodes_of_28 = b_34;
+    r_bytecodes_of_28; });
+        i_30 = ((uint8_t *)(o_51 + 16))[pc_18];
+        var_40 = (opt_acts + a)->var_base + i_30;
         x = opt_builder_read(var_40, ob_cur_block);
         if ((op_5 == 0x97) || ((op_5 >= 0x9A) && (op_5 < 0xA0))) {
             pc_19 = pc + 2;
             m_38 = (opt_acts + a)->method;
-            o_49 = *(uint64_t *)(m_38 + 16 + 24);
-            i_32 = ((uint8_t *)(o_49 + 16))[pc_19];
+            o_52 = ({
+    b_35 = *(uint64_t *)(m_38 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_35 = ({
+    p_41 = b_35;
+    while (((p_41 & 7) == 0) && (((*(uint64_t *)(p_41 + 8)) & FWD_TAG) != 0)) {
+        p_41 = (*(uint64_t *)(p_41 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_38 = p_41;
+    r_follow_38; });
+    }
+    r_bytecodes_of_29 = b_35;
+    r_bytecodes_of_29; });
+            i_31 = ((uint8_t *)(o_52 + 16))[pc_19];
             ac_4 = opt_acts + a;
-            if (!(((jit_flags & JIT_FLAG_LIVE) != 0) && ((i_32 >= ac_4->num_args) && ((i_32 < ac_4->num_args + ac_4->num_temps) && ((i_32 < 64) && ((({
+            if (!(((jit_flags & JIT_FLAG_LIVE) != 0) && ((i_31 >= ac_4->num_args) && ((i_31 < ac_4->num_args + ac_4->num_temps) && ((i_31 < 64) && ((({
     if ((pc < 0) || ({
     m_39 = (opt_acts + a)->method;
-    pc >= (int32_t)byte_size(*(uint64_t *)(m_39 + 16 + 24)); })) {
+    pc >= (int32_t)byte_size(({
+    b_36 = *(uint64_t *)(m_39 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_36 = ({
+    p_42 = b_36;
+    while (((p_42 & 7) == 0) && (((*(uint64_t *)(p_42 + 8)) & FWD_TAG) != 0)) {
+        p_42 = (*(uint64_t *)(p_42 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_39 = p_42;
+    r_follow_39; });
+    }
+    r_bytecodes_of_30 = b_36;
+    r_bytecodes_of_30; })); })) {
         r_live_slots_at_4 = 18446744073709551615ULL;
         goto exit_live_slots_at_4;
     }
     r_live_slots_at_4 = ob_ana_live[(opt_acts + a)->ana + pc];
 exit_live_slots_at_4:;
-    r_live_slots_at_4; }) & (1LL << i_32)) == 0)))))) {
+    r_live_slots_at_4; }) & (1LL << i_31)) == 0)))))) {
                 goto exit_check_live_4;
             }
             fputs("samaltak: liveness mismatch ", stderr);
-            o_50 = ac_4->method;
-            print_class_name(*(uint64_t *)(o_50 + 16 + 8), stderr);
+            o_53 = ac_4->method;
+            print_class_name(*(uint64_t *)(o_53 + 16 + 8), stderr);
             fputs(">>", stderr);
-            o_51 = ac_4->method;
-            print_symbol(*(uint64_t *)(o_51 + 16 + 0), stderr);
-            fprintf(stderr, " pc %d slot %d\n", pc, i_32);
+            o_54 = ac_4->method;
+            print_symbol(*(uint64_t *)(o_54 + 16 + 0), stderr);
+            fprintf(stderr, " pc %d slot %d\n", pc, i_31);
             if ((!ob_bailed) && (getenv("SAMALTAK_OPT_TRACE") != NULL)) {
                 fprintf(stderr, "opt: bail at pc %d of act %d\n", opt_cur_pc, opt_cur_act);
             }
@@ -3817,23 +4878,71 @@ exit_live_slots_at_4:;
         exit_check_live_4:;
             pc_20 = pc + 2;
             m_40 = (opt_acts + a)->method;
-            o_52 = *(uint64_t *)(m_40 + 16 + 24);
-            i_33 = ((uint8_t *)(o_52 + 16))[pc_20];
-            var_41 = (opt_acts + a)->var_base + i_33;
+            o_55 = ({
+    b_37 = *(uint64_t *)(m_40 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_37 = ({
+    p_43 = b_37;
+    while (((p_43 & 7) == 0) && (((*(uint64_t *)(p_43 + 8)) & FWD_TAG) != 0)) {
+        p_43 = (*(uint64_t *)(p_43 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_40 = p_43;
+    r_follow_40; });
+    }
+    r_bytecodes_of_31 = b_37;
+    r_bytecodes_of_31; });
+            i_32 = ((uint8_t *)(o_55 + 16))[pc_20];
+            var_41 = (opt_acts + a)->var_base + i_32;
             y = opt_builder_read(var_41, ob_cur_block);
         } else if ((op_5 == 0x98) || ((op_5 >= 0xF0) && (op_5 < 0xF6))) {
             pc_21 = pc + 2;
             m_41 = (opt_acts + a)->method;
-            o_53 = *(uint64_t *)(m_41 + 16 + 24);
-            i_34 = ((uint8_t *)(o_53 + 16))[pc_21];
+            o_56 = ({
+    b_38 = *(uint64_t *)(m_41 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_38 = ({
+    p_44 = b_38;
+    while (((p_44 & 7) == 0) && (((*(uint64_t *)(p_44 + 8)) & FWD_TAG) != 0)) {
+        p_44 = (*(uint64_t *)(p_44 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_41 = p_44;
+    r_follow_41; });
+    }
+    r_bytecodes_of_32 = b_38;
+    r_bytecodes_of_32; });
+            i_33 = ((uint8_t *)(o_56 + 16))[pc_21];
             m_42 = (opt_acts + a)->method;
-            o_54 = *(uint64_t *)(m_42 + 16 + 16);
-            y = constant(*(uint64_t *)(o_54 + 16 + 8 * i_34));
+            o_57 = ({
+    l_8 = *(uint64_t *)(m_42 + 16 + 16);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        l_8 = ({
+    p_45 = l_8;
+    while (((p_45 & 7) == 0) && (((*(uint64_t *)(p_45 + 8)) & FWD_TAG) != 0)) {
+        p_45 = (*(uint64_t *)(p_45 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_42 = p_45;
+    r_follow_42; });
+    }
+    r_literals_of_8 = l_8;
+    r_literals_of_8; });
+            y = constant(*(uint64_t *)(o_57 + 16 + 8 * i_33));
         } else {
             pc_22 = pc + 2;
             m_43 = (opt_acts + a)->method;
-            o_55 = *(uint64_t *)(m_43 + 16 + 24);
-            v_31 = (int8_t)((uint8_t *)(o_55 + 16))[pc_22];
+            o_58 = ({
+    b_39 = *(uint64_t *)(m_43 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_39 = ({
+    p_46 = b_39;
+    while (((p_46 & 7) == 0) && (((*(uint64_t *)(p_46 + 8)) & FWD_TAG) != 0)) {
+        p_46 = (*(uint64_t *)(p_46 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_43 = p_46;
+    r_follow_43; });
+    }
+    r_bytecodes_of_33 = b_39;
+    r_bytecodes_of_33; });
+            v_31 = (int8_t)((uint8_t *)(o_58 + 16))[pc_22];
             y = constant((uint64_t)((((int64_t)v_31) << 1) | 1));
         }
         var_42 = (opt_acts + a)->var_base + d_10;
@@ -3866,16 +4975,28 @@ exit_live_slots_at_4:;
         opt_builder_write(var_43, y, ob_cur_block);
     exit_write_24:;
         m_44 = (opt_acts + a)->method;
-        o_56 = *(uint64_t *)(m_44 + 16 + 24);
-        p_4 = (uint8_t *)(o_56 + 16) + pc;
+        o_59 = ({
+    b_40 = *(uint64_t *)(m_44 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_40 = ({
+    p_47 = b_40;
+    while (((p_47 & 7) == 0) && (((*(uint64_t *)(p_47 + 8)) & FWD_TAG) != 0)) {
+        p_47 = (*(uint64_t *)(p_47 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_44 = p_47;
+    r_follow_44; });
+    }
+    r_bytecodes_of_34 = b_40;
+    r_bytecodes_of_34; });
+        p_48 = (uint8_t *)(o_59 + 16) + pc;
         k_4 = ({
-    op_6 = p_4[0];
+    op_6 = p_48[0];
     if ((op_6 >= 0xA0) && (op_6 < 0xC0)) {
         r_special_index_of = (int32_t)(op_6 - 0xA0);
         goto exit_special_index_of;
     }
     if ((op_6 >= 0x97) && (op_6 <= 0x99)) {
-        r_special_index_of = (int32_t)(p_4[3] - 0xA0);
+        r_special_index_of = (int32_t)(p_48[3] - 0xA0);
         goto exit_special_index_of;
     }
     if ((op_6 >= 0x9A) && (op_6 < 0xA0)) {
@@ -3893,8 +5014,8 @@ exit_special_index_of:;
         var_44 = (opt_acts + a)->var_base + d_10;
         x_2 = opt_builder_read(var_44, ob_cur_block);
         if (argc_2 > 0) {
-            i_35 = d_10 + 1;
-            var_45 = (opt_acts + a)->var_base + i_35;
+            i_34 = d_10 + 1;
+            var_45 = (opt_acts + a)->var_base + i_34;
             y_2 = opt_builder_read(var_45, ob_cur_block);
         }
         if ((k_4 == 19) || (k_4 == 20)) {
@@ -3912,21 +5033,28 @@ exit_special_index_of:;
     n_120 = live_value_of(x_2);
     nd_2 = opt_nodes + n_120;
     if ((int32_t)nd_2->op == O_CONST) {
-        o_57 = (uint64_t)nd_2->aux;
+        o_60 = (uint64_t)nd_2->aux;
         r_known_class_of = ({
-    if ((o_57 & 1) != 0) {
+    if ((o_60 & 1) != 0) {
         r_class_of = cls_smallint;
         goto exit_class_of;
     }
-    if ((o_57 & 7) == 0) {
-        r_class_of = *(uint64_t *)(o_57 + 8);
+    if ((o_60 & 7) == 0) {
+        o_61 = ({
+    p_49 = o_60;
+    while (((p_49 & 7) == 0) && (((*(uint64_t *)(p_49 + 8)) & FWD_TAG) != 0)) {
+        p_49 = (*(uint64_t *)(p_49 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_45 = p_49;
+    r_follow_45; });
+        r_class_of = *(uint64_t *)(o_61 + 8);
         goto exit_class_of;
     }
-    if ((o_57 & 7) == 2) {
+    if ((o_60 & 7) == 2) {
         r_class_of = cls_char;
         goto exit_class_of;
     }
-    if ((o_57 & 7) == 4) {
+    if ((o_60 & 7) == 4) {
         r_class_of = cls_smallfloat;
         goto exit_class_of;
     }
@@ -3950,7 +5078,14 @@ exit_class_of:;
         goto exit_class_of_2;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_2 = *(uint64_t *)(nil_oop + 8);
+        o_62 = ({
+    p_50 = nil_oop;
+    while (((p_50 & 7) == 0) && (((*(uint64_t *)(p_50 + 8)) & FWD_TAG) != 0)) {
+        p_50 = (*(uint64_t *)(p_50 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_46 = p_50;
+    r_follow_46; });
+        r_class_of_2 = *(uint64_t *)(o_62 + 8);
         goto exit_class_of_2;
     }
     if ((nil_oop & 7) == 2) {
@@ -3980,21 +5115,28 @@ exit_known_class_of:;
     n_121 = live_value_of(y_2);
     nd_3 = opt_nodes + n_121;
     if ((int32_t)nd_3->op == O_CONST) {
-        o_58 = (uint64_t)nd_3->aux;
+        o_63 = (uint64_t)nd_3->aux;
         r_known_class_of_2 = ({
-    if ((o_58 & 1) != 0) {
+    if ((o_63 & 1) != 0) {
         r_class_of_3 = cls_smallint;
         goto exit_class_of_3;
     }
-    if ((o_58 & 7) == 0) {
-        r_class_of_3 = *(uint64_t *)(o_58 + 8);
+    if ((o_63 & 7) == 0) {
+        o_64 = ({
+    p_51 = o_63;
+    while (((p_51 & 7) == 0) && (((*(uint64_t *)(p_51 + 8)) & FWD_TAG) != 0)) {
+        p_51 = (*(uint64_t *)(p_51 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_47 = p_51;
+    r_follow_47; });
+        r_class_of_3 = *(uint64_t *)(o_64 + 8);
         goto exit_class_of_3;
     }
-    if ((o_58 & 7) == 2) {
+    if ((o_63 & 7) == 2) {
         r_class_of_3 = cls_char;
         goto exit_class_of_3;
     }
-    if ((o_58 & 7) == 4) {
+    if ((o_63 & 7) == 4) {
         r_class_of_3 = cls_smallfloat;
         goto exit_class_of_3;
     }
@@ -4018,7 +5160,14 @@ exit_class_of_3:;
         goto exit_class_of_4;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_4 = *(uint64_t *)(nil_oop + 8);
+        o_65 = ({
+    p_52 = nil_oop;
+    while (((p_52 & 7) == 0) && (((*(uint64_t *)(p_52 + 8)) & FWD_TAG) != 0)) {
+        p_52 = (*(uint64_t *)(p_52 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_48 = p_52;
+    r_follow_48; });
+        r_class_of_4 = *(uint64_t *)(o_65 + 8);
         goto exit_class_of_4;
     }
     if ((nil_oop & 7) == 2) {
@@ -4048,21 +5197,28 @@ exit_known_class_of_2:;
     n_122 = live_value_of(x_2);
     nd_4 = opt_nodes + n_122;
     if ((int32_t)nd_4->op == O_CONST) {
-        o_59 = (uint64_t)nd_4->aux;
+        o_66 = (uint64_t)nd_4->aux;
         r_known_class_of_3 = ({
-    if ((o_59 & 1) != 0) {
+    if ((o_66 & 1) != 0) {
         r_class_of_5 = cls_smallint;
         goto exit_class_of_5;
     }
-    if ((o_59 & 7) == 0) {
-        r_class_of_5 = *(uint64_t *)(o_59 + 8);
+    if ((o_66 & 7) == 0) {
+        o_67 = ({
+    p_53 = o_66;
+    while (((p_53 & 7) == 0) && (((*(uint64_t *)(p_53 + 8)) & FWD_TAG) != 0)) {
+        p_53 = (*(uint64_t *)(p_53 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_49 = p_53;
+    r_follow_49; });
+        r_class_of_5 = *(uint64_t *)(o_67 + 8);
         goto exit_class_of_5;
     }
-    if ((o_59 & 7) == 2) {
+    if ((o_66 & 7) == 2) {
         r_class_of_5 = cls_char;
         goto exit_class_of_5;
     }
-    if ((o_59 & 7) == 4) {
+    if ((o_66 & 7) == 4) {
         r_class_of_5 = cls_smallfloat;
         goto exit_class_of_5;
     }
@@ -4086,7 +5242,14 @@ exit_class_of_5:;
         goto exit_class_of_6;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_6 = *(uint64_t *)(nil_oop + 8);
+        o_68 = ({
+    p_54 = nil_oop;
+    while (((p_54 & 7) == 0) && (((*(uint64_t *)(p_54 + 8)) & FWD_TAG) != 0)) {
+        p_54 = (*(uint64_t *)(p_54 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_50 = p_54;
+    r_follow_50; });
+        r_class_of_6 = *(uint64_t *)(o_68 + 8);
         goto exit_class_of_6;
     }
     if ((nil_oop & 7) == 2) {
@@ -4116,21 +5279,28 @@ exit_known_class_of_3:;
     n_123 = live_value_of(y_2);
     nd_5 = opt_nodes + n_123;
     if ((int32_t)nd_5->op == O_CONST) {
-        o_60 = (uint64_t)nd_5->aux;
+        o_69 = (uint64_t)nd_5->aux;
         r_known_class_of_4 = ({
-    if ((o_60 & 1) != 0) {
+    if ((o_69 & 1) != 0) {
         r_class_of_7 = cls_smallint;
         goto exit_class_of_7;
     }
-    if ((o_60 & 7) == 0) {
-        r_class_of_7 = *(uint64_t *)(o_60 + 8);
+    if ((o_69 & 7) == 0) {
+        o_70 = ({
+    p_55 = o_69;
+    while (((p_55 & 7) == 0) && (((*(uint64_t *)(p_55 + 8)) & FWD_TAG) != 0)) {
+        p_55 = (*(uint64_t *)(p_55 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_51 = p_55;
+    r_follow_51; });
+        r_class_of_7 = *(uint64_t *)(o_70 + 8);
         goto exit_class_of_7;
     }
-    if ((o_60 & 7) == 2) {
+    if ((o_69 & 7) == 2) {
         r_class_of_7 = cls_char;
         goto exit_class_of_7;
     }
-    if ((o_60 & 7) == 4) {
+    if ((o_69 & 7) == 4) {
         r_class_of_7 = cls_smallfloat;
         goto exit_class_of_7;
     }
@@ -4154,7 +5324,14 @@ exit_class_of_7:;
         goto exit_class_of_8;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_8 = *(uint64_t *)(nil_oop + 8);
+        o_71 = ({
+    p_56 = nil_oop;
+    while (((p_56 & 7) == 0) && (((*(uint64_t *)(p_56 + 8)) & FWD_TAG) != 0)) {
+        p_56 = (*(uint64_t *)(p_56 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_52 = p_56;
+    r_follow_52; });
+        r_class_of_8 = *(uint64_t *)(o_71 + 8);
         goto exit_class_of_8;
     }
     if ((nil_oop & 7) == 2) {
@@ -4234,21 +5411,28 @@ exit_compare:;
     n_130 = live_value_of(x_2);
     nd_7 = opt_nodes + n_130;
     if ((int32_t)nd_7->op == O_CONST) {
-        o_61 = (uint64_t)nd_7->aux;
+        o_72 = (uint64_t)nd_7->aux;
         r_known_class_of_5 = ({
-    if ((o_61 & 1) != 0) {
+    if ((o_72 & 1) != 0) {
         r_class_of_9 = cls_smallint;
         goto exit_class_of_9;
     }
-    if ((o_61 & 7) == 0) {
-        r_class_of_9 = *(uint64_t *)(o_61 + 8);
+    if ((o_72 & 7) == 0) {
+        o_73 = ({
+    p_57 = o_72;
+    while (((p_57 & 7) == 0) && (((*(uint64_t *)(p_57 + 8)) & FWD_TAG) != 0)) {
+        p_57 = (*(uint64_t *)(p_57 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_53 = p_57;
+    r_follow_53; });
+        r_class_of_9 = *(uint64_t *)(o_73 + 8);
         goto exit_class_of_9;
     }
-    if ((o_61 & 7) == 2) {
+    if ((o_72 & 7) == 2) {
         r_class_of_9 = cls_char;
         goto exit_class_of_9;
     }
-    if ((o_61 & 7) == 4) {
+    if ((o_72 & 7) == 4) {
         r_class_of_9 = cls_smallfloat;
         goto exit_class_of_9;
     }
@@ -4272,7 +5456,14 @@ exit_class_of_9:;
         goto exit_class_of_10;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_10 = *(uint64_t *)(nil_oop + 8);
+        o_74 = ({
+    p_58 = nil_oop;
+    while (((p_58 & 7) == 0) && (((*(uint64_t *)(p_58 + 8)) & FWD_TAG) != 0)) {
+        p_58 = (*(uint64_t *)(p_58 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_54 = p_58;
+    r_follow_54; });
+        r_class_of_10 = *(uint64_t *)(o_74 + 8);
         goto exit_class_of_10;
     }
     if ((nil_oop & 7) == 2) {
@@ -4303,21 +5494,28 @@ exit_known_class_of_5:;
     n_131 = live_value_of(x_2);
     nd_8 = opt_nodes + n_131;
     if ((int32_t)nd_8->op == O_CONST) {
-        o_62 = (uint64_t)nd_8->aux;
+        o_75 = (uint64_t)nd_8->aux;
         r_known_class_of_6 = ({
-    if ((o_62 & 1) != 0) {
+    if ((o_75 & 1) != 0) {
         r_class_of_11 = cls_smallint;
         goto exit_class_of_11;
     }
-    if ((o_62 & 7) == 0) {
-        r_class_of_11 = *(uint64_t *)(o_62 + 8);
+    if ((o_75 & 7) == 0) {
+        o_76 = ({
+    p_59 = o_75;
+    while (((p_59 & 7) == 0) && (((*(uint64_t *)(p_59 + 8)) & FWD_TAG) != 0)) {
+        p_59 = (*(uint64_t *)(p_59 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_55 = p_59;
+    r_follow_55; });
+        r_class_of_11 = *(uint64_t *)(o_76 + 8);
         goto exit_class_of_11;
     }
-    if ((o_62 & 7) == 2) {
+    if ((o_75 & 7) == 2) {
         r_class_of_11 = cls_char;
         goto exit_class_of_11;
     }
-    if ((o_62 & 7) == 4) {
+    if ((o_75 & 7) == 4) {
         r_class_of_11 = cls_smallfloat;
         goto exit_class_of_11;
     }
@@ -4341,7 +5539,14 @@ exit_class_of_11:;
         goto exit_class_of_12;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_12 = *(uint64_t *)(nil_oop + 8);
+        o_77 = ({
+    p_60 = nil_oop;
+    while (((p_60 & 7) == 0) && (((*(uint64_t *)(p_60 + 8)) & FWD_TAG) != 0)) {
+        p_60 = (*(uint64_t *)(p_60 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_56 = p_60;
+    r_follow_56; });
+        r_class_of_12 = *(uint64_t *)(o_77 + 8);
         goto exit_class_of_12;
     }
     if ((nil_oop & 7) == 2) {
@@ -4410,21 +5615,28 @@ exit_known_class_of_6:;
     n_139 = live_value_of(x_2);
     nd_9 = opt_nodes + n_139;
     if ((int32_t)nd_9->op == O_CONST) {
-        o_63 = (uint64_t)nd_9->aux;
+        o_78 = (uint64_t)nd_9->aux;
         r_known_class_of_7 = ({
-    if ((o_63 & 1) != 0) {
+    if ((o_78 & 1) != 0) {
         r_class_of_13 = cls_smallint;
         goto exit_class_of_13;
     }
-    if ((o_63 & 7) == 0) {
-        r_class_of_13 = *(uint64_t *)(o_63 + 8);
+    if ((o_78 & 7) == 0) {
+        o_79 = ({
+    p_61 = o_78;
+    while (((p_61 & 7) == 0) && (((*(uint64_t *)(p_61 + 8)) & FWD_TAG) != 0)) {
+        p_61 = (*(uint64_t *)(p_61 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_57 = p_61;
+    r_follow_57; });
+        r_class_of_13 = *(uint64_t *)(o_79 + 8);
         goto exit_class_of_13;
     }
-    if ((o_63 & 7) == 2) {
+    if ((o_78 & 7) == 2) {
         r_class_of_13 = cls_char;
         goto exit_class_of_13;
     }
-    if ((o_63 & 7) == 4) {
+    if ((o_78 & 7) == 4) {
         r_class_of_13 = cls_smallfloat;
         goto exit_class_of_13;
     }
@@ -4448,7 +5660,14 @@ exit_class_of_13:;
         goto exit_class_of_14;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_14 = *(uint64_t *)(nil_oop + 8);
+        o_80 = ({
+    p_62 = nil_oop;
+    while (((p_62 & 7) == 0) && (((*(uint64_t *)(p_62 + 8)) & FWD_TAG) != 0)) {
+        p_62 = (*(uint64_t *)(p_62 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_58 = p_62;
+    r_follow_58; });
+        r_class_of_14 = *(uint64_t *)(o_80 + 8);
         goto exit_class_of_14;
     }
     if ((nil_oop & 7) == 2) {
@@ -4541,21 +5760,28 @@ exit_guard:;
     n_147 = live_value_of(x_2);
     nd_10 = opt_nodes + n_147;
     if ((int32_t)nd_10->op == O_CONST) {
-        o_64 = (uint64_t)nd_10->aux;
+        o_81 = (uint64_t)nd_10->aux;
         r_known_class_of_8 = ({
-    if ((o_64 & 1) != 0) {
+    if ((o_81 & 1) != 0) {
         r_class_of_15 = cls_smallint;
         goto exit_class_of_15;
     }
-    if ((o_64 & 7) == 0) {
-        r_class_of_15 = *(uint64_t *)(o_64 + 8);
+    if ((o_81 & 7) == 0) {
+        o_82 = ({
+    p_63 = o_81;
+    while (((p_63 & 7) == 0) && (((*(uint64_t *)(p_63 + 8)) & FWD_TAG) != 0)) {
+        p_63 = (*(uint64_t *)(p_63 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_59 = p_63;
+    r_follow_59; });
+        r_class_of_15 = *(uint64_t *)(o_82 + 8);
         goto exit_class_of_15;
     }
-    if ((o_64 & 7) == 2) {
+    if ((o_81 & 7) == 2) {
         r_class_of_15 = cls_char;
         goto exit_class_of_15;
     }
-    if ((o_64 & 7) == 4) {
+    if ((o_81 & 7) == 4) {
         r_class_of_15 = cls_smallfloat;
         goto exit_class_of_15;
     }
@@ -4579,7 +5805,14 @@ exit_class_of_15:;
         goto exit_class_of_16;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_16 = *(uint64_t *)(nil_oop + 8);
+        o_83 = ({
+    p_64 = nil_oop;
+    while (((p_64 & 7) == 0) && (((*(uint64_t *)(p_64 + 8)) & FWD_TAG) != 0)) {
+        p_64 = (*(uint64_t *)(p_64 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_60 = p_64;
+    r_follow_60; });
+        r_class_of_16 = *(uint64_t *)(o_83 + 8);
         goto exit_class_of_16;
     }
     if ((nil_oop & 7) == 2) {
@@ -4683,21 +5916,28 @@ exit_guard_2:;
     n_158 = live_value_of(x_2);
     nd_11 = opt_nodes + n_158;
     if ((int32_t)nd_11->op == O_CONST) {
-        o_65 = (uint64_t)nd_11->aux;
+        o_84 = (uint64_t)nd_11->aux;
         r_known_class_of_9 = ({
-    if ((o_65 & 1) != 0) {
+    if ((o_84 & 1) != 0) {
         r_class_of_17 = cls_smallint;
         goto exit_class_of_17;
     }
-    if ((o_65 & 7) == 0) {
-        r_class_of_17 = *(uint64_t *)(o_65 + 8);
+    if ((o_84 & 7) == 0) {
+        o_85 = ({
+    p_65 = o_84;
+    while (((p_65 & 7) == 0) && (((*(uint64_t *)(p_65 + 8)) & FWD_TAG) != 0)) {
+        p_65 = (*(uint64_t *)(p_65 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_61 = p_65;
+    r_follow_61; });
+        r_class_of_17 = *(uint64_t *)(o_85 + 8);
         goto exit_class_of_17;
     }
-    if ((o_65 & 7) == 2) {
+    if ((o_84 & 7) == 2) {
         r_class_of_17 = cls_char;
         goto exit_class_of_17;
     }
-    if ((o_65 & 7) == 4) {
+    if ((o_84 & 7) == 4) {
         r_class_of_17 = cls_smallfloat;
         goto exit_class_of_17;
     }
@@ -4721,7 +5961,14 @@ exit_class_of_17:;
         goto exit_class_of_18;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_18 = *(uint64_t *)(nil_oop + 8);
+        o_86 = ({
+    p_66 = nil_oop;
+    while (((p_66 & 7) == 0) && (((*(uint64_t *)(p_66 + 8)) & FWD_TAG) != 0)) {
+        p_66 = (*(uint64_t *)(p_66 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_62 = p_66;
+    r_follow_62; });
+        r_class_of_18 = *(uint64_t *)(o_86 + 8);
         goto exit_class_of_18;
     }
     if ((nil_oop & 7) == 2) {
@@ -4751,21 +5998,28 @@ exit_known_class_of_9:;
     n_159 = live_value_of(y_3);
     nd_12 = opt_nodes + n_159;
     if ((int32_t)nd_12->op == O_CONST) {
-        o_66 = (uint64_t)nd_12->aux;
+        o_87 = (uint64_t)nd_12->aux;
         r_known_class_of_10 = ({
-    if ((o_66 & 1) != 0) {
+    if ((o_87 & 1) != 0) {
         r_class_of_19 = cls_smallint;
         goto exit_class_of_19;
     }
-    if ((o_66 & 7) == 0) {
-        r_class_of_19 = *(uint64_t *)(o_66 + 8);
+    if ((o_87 & 7) == 0) {
+        o_88 = ({
+    p_67 = o_87;
+    while (((p_67 & 7) == 0) && (((*(uint64_t *)(p_67 + 8)) & FWD_TAG) != 0)) {
+        p_67 = (*(uint64_t *)(p_67 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_63 = p_67;
+    r_follow_63; });
+        r_class_of_19 = *(uint64_t *)(o_88 + 8);
         goto exit_class_of_19;
     }
-    if ((o_66 & 7) == 2) {
+    if ((o_87 & 7) == 2) {
         r_class_of_19 = cls_char;
         goto exit_class_of_19;
     }
-    if ((o_66 & 7) == 4) {
+    if ((o_87 & 7) == 4) {
         r_class_of_19 = cls_smallfloat;
         goto exit_class_of_19;
     }
@@ -4789,7 +6043,14 @@ exit_class_of_19:;
         goto exit_class_of_20;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_20 = *(uint64_t *)(nil_oop + 8);
+        o_89 = ({
+    p_68 = nil_oop;
+    while (((p_68 & 7) == 0) && (((*(uint64_t *)(p_68 + 8)) & FWD_TAG) != 0)) {
+        p_68 = (*(uint64_t *)(p_68 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_64 = p_68;
+    r_follow_64; });
+        r_class_of_20 = *(uint64_t *)(o_89 + 8);
         goto exit_class_of_20;
     }
     if ((nil_oop & 7) == 2) {
@@ -4819,21 +6080,28 @@ exit_known_class_of_10:;
     n_160 = live_value_of(x_2);
     nd_13 = opt_nodes + n_160;
     if ((int32_t)nd_13->op == O_CONST) {
-        o_67 = (uint64_t)nd_13->aux;
+        o_90 = (uint64_t)nd_13->aux;
         r_known_class_of_11 = ({
-    if ((o_67 & 1) != 0) {
+    if ((o_90 & 1) != 0) {
         r_class_of_21 = cls_smallint;
         goto exit_class_of_21;
     }
-    if ((o_67 & 7) == 0) {
-        r_class_of_21 = *(uint64_t *)(o_67 + 8);
+    if ((o_90 & 7) == 0) {
+        o_91 = ({
+    p_69 = o_90;
+    while (((p_69 & 7) == 0) && (((*(uint64_t *)(p_69 + 8)) & FWD_TAG) != 0)) {
+        p_69 = (*(uint64_t *)(p_69 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_65 = p_69;
+    r_follow_65; });
+        r_class_of_21 = *(uint64_t *)(o_91 + 8);
         goto exit_class_of_21;
     }
-    if ((o_67 & 7) == 2) {
+    if ((o_90 & 7) == 2) {
         r_class_of_21 = cls_char;
         goto exit_class_of_21;
     }
-    if ((o_67 & 7) == 4) {
+    if ((o_90 & 7) == 4) {
         r_class_of_21 = cls_smallfloat;
         goto exit_class_of_21;
     }
@@ -4857,7 +6125,14 @@ exit_class_of_21:;
         goto exit_class_of_22;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_22 = *(uint64_t *)(nil_oop + 8);
+        o_92 = ({
+    p_70 = nil_oop;
+    while (((p_70 & 7) == 0) && (((*(uint64_t *)(p_70 + 8)) & FWD_TAG) != 0)) {
+        p_70 = (*(uint64_t *)(p_70 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_66 = p_70;
+    r_follow_66; });
+        r_class_of_22 = *(uint64_t *)(o_92 + 8);
         goto exit_class_of_22;
     }
     if ((nil_oop & 7) == 2) {
@@ -4887,21 +6162,28 @@ exit_known_class_of_11:;
     n_161 = live_value_of(y_3);
     nd_14 = opt_nodes + n_161;
     if ((int32_t)nd_14->op == O_CONST) {
-        o_68 = (uint64_t)nd_14->aux;
+        o_93 = (uint64_t)nd_14->aux;
         r_known_class_of_12 = ({
-    if ((o_68 & 1) != 0) {
+    if ((o_93 & 1) != 0) {
         r_class_of_23 = cls_smallint;
         goto exit_class_of_23;
     }
-    if ((o_68 & 7) == 0) {
-        r_class_of_23 = *(uint64_t *)(o_68 + 8);
+    if ((o_93 & 7) == 0) {
+        o_94 = ({
+    p_71 = o_93;
+    while (((p_71 & 7) == 0) && (((*(uint64_t *)(p_71 + 8)) & FWD_TAG) != 0)) {
+        p_71 = (*(uint64_t *)(p_71 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_67 = p_71;
+    r_follow_67; });
+        r_class_of_23 = *(uint64_t *)(o_94 + 8);
         goto exit_class_of_23;
     }
-    if ((o_68 & 7) == 2) {
+    if ((o_93 & 7) == 2) {
         r_class_of_23 = cls_char;
         goto exit_class_of_23;
     }
-    if ((o_68 & 7) == 4) {
+    if ((o_93 & 7) == 4) {
         r_class_of_23 = cls_smallfloat;
         goto exit_class_of_23;
     }
@@ -4925,7 +6207,14 @@ exit_class_of_23:;
         goto exit_class_of_24;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_24 = *(uint64_t *)(nil_oop + 8);
+        o_95 = ({
+    p_72 = nil_oop;
+    while (((p_72 & 7) == 0) && (((*(uint64_t *)(p_72 + 8)) & FWD_TAG) != 0)) {
+        p_72 = (*(uint64_t *)(p_72 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_68 = p_72;
+    r_follow_68; });
+        r_class_of_24 = *(uint64_t *)(o_95 + 8);
         goto exit_class_of_24;
     }
     if ((nil_oop & 7) == 2) {
@@ -5004,8 +6293,8 @@ exit_arith_flags:;
         r_saw_only_numbers_at = true;
         goto exit_saw_only_numbers_at;
     }
-    for (i_36 = 0; i_36 <= 3; i_36++) {
-        c_4 = site->classes[i_36];
+    for (i_35 = 0; i_35 <= 3; i_35++) {
+        c_4 = site->classes[i_35];
         if ((c_4 != 0) && ((c_4 != cls_smallint) && ((c_4 != cls_smallfloat) && (c_4 != cls_boxedfloat)))) {
             r_saw_only_numbers_at = false;
             goto exit_saw_only_numbers_at;
@@ -5016,9 +6305,9 @@ exit_saw_only_numbers_at:;
     r_saw_only_numbers_at; }) && (((fl & FB_FLOAT) != 0) || ({
     m_45 = (opt_acts + a)->method;
     ({
-    for (i_37 = 0; i_37 <= ob_ana_count - 1; i_37++) {
-        if (ob_ana_methods[i_37] == m_45) {
-            r_saw_float_in = ob_ana_float[i_37];
+    for (i_36 = 0; i_36 <= ob_ana_count - 1; i_36++) {
+        if (ob_ana_methods[i_36] == m_45) {
+            r_saw_float_in = ob_ana_float[i_36];
             goto exit_saw_float_in;
         }
     }
@@ -5034,8 +6323,8 @@ exit_saw_float_in:;
         r_saw_only_ints_at = true;
         goto exit_saw_only_ints_at;
     }
-    for (i_38 = 0; i_38 <= 3; i_38++) {
-        if ((site_2->classes[i_38] != 0) && (site_2->classes[i_38] != cls_smallint)) {
+    for (i_37 = 0; i_37 <= 3; i_37++) {
+        if ((site_2->classes[i_37] != 0) && (site_2->classes[i_37] != cls_smallint)) {
             r_saw_only_ints_at = false;
             goto exit_saw_only_ints_at;
         }
@@ -5184,16 +6473,16 @@ exit_guard_int_4:;
                 goto exit_special;
             }
         }
-        o_69 = object_memory_special(SO_SPECIAL_SELECTORS);
-        sel_2 = *(uint64_t *)(o_69 + 16 + 8 * k_4);
+        o_96 = object_memory_special(SO_SPECIAL_SELECTORS);
+        sel_2 = *(uint64_t *)(o_96 + 16 + 8 * k_4);
         if (((jit_flags & JIT_FLAG_BLOCKS) != 0) && (({
     if (!(((sel_2 & 7) == 0) && ((int32_t)(((*(uint64_t *)sel_2) >> H_FMT_SHIFT) & H_FMT_MASK) >= F_BYTES))) {
         r_is_value_selector_4 = false;
         goto exit_is_value_selector_4;
     }
     n_184 = (int64_t)byte_size(sel_2);
-    b_7 = (uint8_t *)(sel_2 + 16);
-    if (!((n_184 >= 5) && ((b_7[0] == 118) && ((b_7[1] == 97) && ((b_7[2] == 108) && ((b_7[3] == 117) && (b_7[4] == 101))))))) {
+    b_41 = (uint8_t *)(sel_2 + 16);
+    if (!((n_184 >= 5) && ((b_41[0] == 118) && ((b_41[1] == 97) && ((b_41[2] == 108) && ((b_41[3] == 117) && (b_41[4] == 101))))))) {
         r_is_value_selector_4 = false;
         goto exit_is_value_selector_4;
     }
@@ -5205,8 +6494,8 @@ exit_guard_int_4:;
         r_is_value_selector_4 = false;
         goto exit_is_value_selector_4;
     }
-    for (i_39 = 0; i_39 <= n_184 / 6 - 1; i_39++) {
-        if (!((b_7[6 * i_39] == 118) && (b_7[6 * i_39 + 5] == 58))) {
+    for (i_38 = 0; i_38 <= n_184 / 6 - 1; i_38++) {
+        if (!((b_41[6 * i_38] == 118) && (b_41[6 * i_38 + 5] == 58))) {
             r_is_value_selector_4 = false;
             goto exit_is_value_selector_4;
         }
@@ -5232,8 +6521,8 @@ exit_is_value_selector_4:;
         goto exit_is_value_selector_5;
     }
     n_186 = (int64_t)byte_size(sel_2);
-    b_8 = (uint8_t *)(sel_2 + 16);
-    if (!((n_186 >= 5) && ((b_8[0] == 118) && ((b_8[1] == 97) && ((b_8[2] == 108) && ((b_8[3] == 117) && (b_8[4] == 101))))))) {
+    b_42 = (uint8_t *)(sel_2 + 16);
+    if (!((n_186 >= 5) && ((b_42[0] == 118) && ((b_42[1] == 97) && ((b_42[2] == 108) && ((b_42[3] == 117) && (b_42[4] == 101))))))) {
         r_is_value_selector_5 = false;
         goto exit_is_value_selector_5;
     }
@@ -5245,8 +6534,8 @@ exit_is_value_selector_4:;
         r_is_value_selector_5 = false;
         goto exit_is_value_selector_5;
     }
-    for (i_40 = 0; i_40 <= n_186 / 6 - 1; i_40++) {
-        if (!((b_8[6 * i_40] == 118) && (b_8[6 * i_40 + 5] == 58))) {
+    for (i_39 = 0; i_39 <= n_186 / 6 - 1; i_39++) {
+        if (!((b_42[6 * i_39] == 118) && (b_42[6 * i_39 + 5] == 58))) {
             r_is_value_selector_5 = false;
             goto exit_is_value_selector_5;
         }
@@ -5266,8 +6555,8 @@ exit_is_value_selector_5:;
         goto exit_is_value_selector_6;
     }
     n_187 = (int64_t)byte_size(sel_2);
-    b_9 = (uint8_t *)(sel_2 + 16);
-    if (!((n_187 >= 5) && ((b_9[0] == 118) && ((b_9[1] == 97) && ((b_9[2] == 108) && ((b_9[3] == 117) && (b_9[4] == 101))))))) {
+    b_43 = (uint8_t *)(sel_2 + 16);
+    if (!((n_187 >= 5) && ((b_43[0] == 118) && ((b_43[1] == 97) && ((b_43[2] == 108) && ((b_43[3] == 117) && (b_43[4] == 101))))))) {
         r_is_value_selector_6 = false;
         goto exit_is_value_selector_6;
     }
@@ -5279,8 +6568,8 @@ exit_is_value_selector_5:;
         r_is_value_selector_6 = false;
         goto exit_is_value_selector_6;
     }
-    for (i_41 = 0; i_41 <= n_187 / 6 - 1; i_41++) {
-        if (!((b_9[6 * i_41] == 118) && (b_9[6 * i_41 + 5] == 58))) {
+    for (i_40 = 0; i_40 <= n_187 / 6 - 1; i_40++) {
+        if (!((b_43[6 * i_40] == 118) && (b_43[6 * i_40 + 5] == 58))) {
             r_is_value_selector_6 = false;
             goto exit_is_value_selector_6;
         }
@@ -5311,12 +6600,12 @@ exit_is_value_selector_6:;
     r_add_62; });
         ob_safe_epoch = ob_safe_epoch + 1;
         args_2 = alloc_operands(argc_2 + 1);
-        for (i_42 = 0; i_42 <= argc_2; i_42++) {
-            i_43 = args_2 + i_42;
-            i_44 = d_10 + i_42;
-            var_60 = (opt_acts + a)->var_base + i_44;
+        for (i_41 = 0; i_41 <= argc_2; i_41++) {
+            i_42 = args_2 + i_41;
+            i_43 = d_10 + i_41;
+            var_60 = (opt_acts + a)->var_base + i_43;
             v_39 = opt_builder_read(var_60, ob_cur_block);
-            opt_operands[i_43] = v_39;
+            opt_operands[i_42] = v_39;
         }
         (opt_nodes + n_188)->args = args_2;
         (opt_nodes + n_188)->nargs = (uint16_t)(argc_2 + 1);
@@ -5326,8 +6615,20 @@ exit_is_value_selector_6:;
             (opt_nodes + n_188)->aux2 = (opt_nodes + n_188)->aux2 | SI_PERFORMED;
         }
         m_46 = (opt_acts + a)->method;
-        o_70 = *(uint64_t *)(m_46 + 16 + 24);
-        op_9 = ((uint8_t *)(o_70 + 16))[pc];
+        o_97 = ({
+    b_44 = *(uint64_t *)(m_46 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_44 = ({
+    p_73 = b_44;
+    while (((p_73 & 7) == 0) && (((*(uint64_t *)(p_73 + 8)) & FWD_TAG) != 0)) {
+        p_73 = (*(uint64_t *)(p_73 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_69 = p_73;
+    r_follow_69; });
+    }
+    r_bytecodes_of_35 = b_44;
+    r_bytecodes_of_35; });
+        op_9 = ((uint8_t *)(o_97 + 16))[pc];
         (opt_nodes + n_188)->state = state_act(a, (int32_t)(pc + ({
     if (op_9 < 0x68) {
         r_length_of_3 = 1;
@@ -5414,8 +6715,8 @@ exit_length_of_3:;
         var_62 = (opt_acts + a)->var_base + r_4;
         x_3 = opt_builder_read(var_62, ob_cur_block);
         if (argc_3 > 0) {
-            i_45 = r_4 + 1;
-            var_63 = (opt_acts + a)->var_base + i_45;
+            i_44 = r_4 + 1;
+            var_63 = (opt_acts + a)->var_base + i_44;
             y_4 = opt_builder_read(var_63, ob_cur_block);
         }
         if ((k_5 == 19) || (k_5 == 20)) {
@@ -5433,21 +6734,28 @@ exit_length_of_3:;
     n_197 = live_value_of(x_3);
     nd_16 = opt_nodes + n_197;
     if ((int32_t)nd_16->op == O_CONST) {
-        o_71 = (uint64_t)nd_16->aux;
+        o_98 = (uint64_t)nd_16->aux;
         r_known_class_of_13 = ({
-    if ((o_71 & 1) != 0) {
+    if ((o_98 & 1) != 0) {
         r_class_of_25 = cls_smallint;
         goto exit_class_of_25;
     }
-    if ((o_71 & 7) == 0) {
-        r_class_of_25 = *(uint64_t *)(o_71 + 8);
+    if ((o_98 & 7) == 0) {
+        o_99 = ({
+    p_74 = o_98;
+    while (((p_74 & 7) == 0) && (((*(uint64_t *)(p_74 + 8)) & FWD_TAG) != 0)) {
+        p_74 = (*(uint64_t *)(p_74 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_70 = p_74;
+    r_follow_70; });
+        r_class_of_25 = *(uint64_t *)(o_99 + 8);
         goto exit_class_of_25;
     }
-    if ((o_71 & 7) == 2) {
+    if ((o_98 & 7) == 2) {
         r_class_of_25 = cls_char;
         goto exit_class_of_25;
     }
-    if ((o_71 & 7) == 4) {
+    if ((o_98 & 7) == 4) {
         r_class_of_25 = cls_smallfloat;
         goto exit_class_of_25;
     }
@@ -5471,7 +6779,14 @@ exit_class_of_25:;
         goto exit_class_of_26;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_26 = *(uint64_t *)(nil_oop + 8);
+        o_100 = ({
+    p_75 = nil_oop;
+    while (((p_75 & 7) == 0) && (((*(uint64_t *)(p_75 + 8)) & FWD_TAG) != 0)) {
+        p_75 = (*(uint64_t *)(p_75 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_71 = p_75;
+    r_follow_71; });
+        r_class_of_26 = *(uint64_t *)(o_100 + 8);
         goto exit_class_of_26;
     }
     if ((nil_oop & 7) == 2) {
@@ -5501,21 +6816,28 @@ exit_known_class_of_13:;
     n_198 = live_value_of(y_4);
     nd_17 = opt_nodes + n_198;
     if ((int32_t)nd_17->op == O_CONST) {
-        o_72 = (uint64_t)nd_17->aux;
+        o_101 = (uint64_t)nd_17->aux;
         r_known_class_of_14 = ({
-    if ((o_72 & 1) != 0) {
+    if ((o_101 & 1) != 0) {
         r_class_of_27 = cls_smallint;
         goto exit_class_of_27;
     }
-    if ((o_72 & 7) == 0) {
-        r_class_of_27 = *(uint64_t *)(o_72 + 8);
+    if ((o_101 & 7) == 0) {
+        o_102 = ({
+    p_76 = o_101;
+    while (((p_76 & 7) == 0) && (((*(uint64_t *)(p_76 + 8)) & FWD_TAG) != 0)) {
+        p_76 = (*(uint64_t *)(p_76 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_72 = p_76;
+    r_follow_72; });
+        r_class_of_27 = *(uint64_t *)(o_102 + 8);
         goto exit_class_of_27;
     }
-    if ((o_72 & 7) == 2) {
+    if ((o_101 & 7) == 2) {
         r_class_of_27 = cls_char;
         goto exit_class_of_27;
     }
-    if ((o_72 & 7) == 4) {
+    if ((o_101 & 7) == 4) {
         r_class_of_27 = cls_smallfloat;
         goto exit_class_of_27;
     }
@@ -5539,7 +6861,14 @@ exit_class_of_27:;
         goto exit_class_of_28;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_28 = *(uint64_t *)(nil_oop + 8);
+        o_103 = ({
+    p_77 = nil_oop;
+    while (((p_77 & 7) == 0) && (((*(uint64_t *)(p_77 + 8)) & FWD_TAG) != 0)) {
+        p_77 = (*(uint64_t *)(p_77 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_73 = p_77;
+    r_follow_73; });
+        r_class_of_28 = *(uint64_t *)(o_103 + 8);
         goto exit_class_of_28;
     }
     if ((nil_oop & 7) == 2) {
@@ -5569,21 +6898,28 @@ exit_known_class_of_14:;
     n_199 = live_value_of(x_3);
     nd_18 = opt_nodes + n_199;
     if ((int32_t)nd_18->op == O_CONST) {
-        o_73 = (uint64_t)nd_18->aux;
+        o_104 = (uint64_t)nd_18->aux;
         r_known_class_of_15 = ({
-    if ((o_73 & 1) != 0) {
+    if ((o_104 & 1) != 0) {
         r_class_of_29 = cls_smallint;
         goto exit_class_of_29;
     }
-    if ((o_73 & 7) == 0) {
-        r_class_of_29 = *(uint64_t *)(o_73 + 8);
+    if ((o_104 & 7) == 0) {
+        o_105 = ({
+    p_78 = o_104;
+    while (((p_78 & 7) == 0) && (((*(uint64_t *)(p_78 + 8)) & FWD_TAG) != 0)) {
+        p_78 = (*(uint64_t *)(p_78 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_74 = p_78;
+    r_follow_74; });
+        r_class_of_29 = *(uint64_t *)(o_105 + 8);
         goto exit_class_of_29;
     }
-    if ((o_73 & 7) == 2) {
+    if ((o_104 & 7) == 2) {
         r_class_of_29 = cls_char;
         goto exit_class_of_29;
     }
-    if ((o_73 & 7) == 4) {
+    if ((o_104 & 7) == 4) {
         r_class_of_29 = cls_smallfloat;
         goto exit_class_of_29;
     }
@@ -5607,7 +6943,14 @@ exit_class_of_29:;
         goto exit_class_of_30;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_30 = *(uint64_t *)(nil_oop + 8);
+        o_106 = ({
+    p_79 = nil_oop;
+    while (((p_79 & 7) == 0) && (((*(uint64_t *)(p_79 + 8)) & FWD_TAG) != 0)) {
+        p_79 = (*(uint64_t *)(p_79 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_75 = p_79;
+    r_follow_75; });
+        r_class_of_30 = *(uint64_t *)(o_106 + 8);
         goto exit_class_of_30;
     }
     if ((nil_oop & 7) == 2) {
@@ -5637,21 +6980,28 @@ exit_known_class_of_15:;
     n_200 = live_value_of(y_4);
     nd_19 = opt_nodes + n_200;
     if ((int32_t)nd_19->op == O_CONST) {
-        o_74 = (uint64_t)nd_19->aux;
+        o_107 = (uint64_t)nd_19->aux;
         r_known_class_of_16 = ({
-    if ((o_74 & 1) != 0) {
+    if ((o_107 & 1) != 0) {
         r_class_of_31 = cls_smallint;
         goto exit_class_of_31;
     }
-    if ((o_74 & 7) == 0) {
-        r_class_of_31 = *(uint64_t *)(o_74 + 8);
+    if ((o_107 & 7) == 0) {
+        o_108 = ({
+    p_80 = o_107;
+    while (((p_80 & 7) == 0) && (((*(uint64_t *)(p_80 + 8)) & FWD_TAG) != 0)) {
+        p_80 = (*(uint64_t *)(p_80 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_76 = p_80;
+    r_follow_76; });
+        r_class_of_31 = *(uint64_t *)(o_108 + 8);
         goto exit_class_of_31;
     }
-    if ((o_74 & 7) == 2) {
+    if ((o_107 & 7) == 2) {
         r_class_of_31 = cls_char;
         goto exit_class_of_31;
     }
-    if ((o_74 & 7) == 4) {
+    if ((o_107 & 7) == 4) {
         r_class_of_31 = cls_smallfloat;
         goto exit_class_of_31;
     }
@@ -5675,7 +7025,14 @@ exit_class_of_31:;
         goto exit_class_of_32;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_32 = *(uint64_t *)(nil_oop + 8);
+        o_109 = ({
+    p_81 = nil_oop;
+    while (((p_81 & 7) == 0) && (((*(uint64_t *)(p_81 + 8)) & FWD_TAG) != 0)) {
+        p_81 = (*(uint64_t *)(p_81 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_77 = p_81;
+    r_follow_77; });
+        r_class_of_32 = *(uint64_t *)(o_109 + 8);
         goto exit_class_of_32;
     }
     if ((nil_oop & 7) == 2) {
@@ -5755,21 +7112,28 @@ exit_compare_3:;
     n_207 = live_value_of(x_3);
     nd_21 = opt_nodes + n_207;
     if ((int32_t)nd_21->op == O_CONST) {
-        o_75 = (uint64_t)nd_21->aux;
+        o_110 = (uint64_t)nd_21->aux;
         r_known_class_of_17 = ({
-    if ((o_75 & 1) != 0) {
+    if ((o_110 & 1) != 0) {
         r_class_of_33 = cls_smallint;
         goto exit_class_of_33;
     }
-    if ((o_75 & 7) == 0) {
-        r_class_of_33 = *(uint64_t *)(o_75 + 8);
+    if ((o_110 & 7) == 0) {
+        o_111 = ({
+    p_82 = o_110;
+    while (((p_82 & 7) == 0) && (((*(uint64_t *)(p_82 + 8)) & FWD_TAG) != 0)) {
+        p_82 = (*(uint64_t *)(p_82 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_78 = p_82;
+    r_follow_78; });
+        r_class_of_33 = *(uint64_t *)(o_111 + 8);
         goto exit_class_of_33;
     }
-    if ((o_75 & 7) == 2) {
+    if ((o_110 & 7) == 2) {
         r_class_of_33 = cls_char;
         goto exit_class_of_33;
     }
-    if ((o_75 & 7) == 4) {
+    if ((o_110 & 7) == 4) {
         r_class_of_33 = cls_smallfloat;
         goto exit_class_of_33;
     }
@@ -5793,7 +7157,14 @@ exit_class_of_33:;
         goto exit_class_of_34;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_34 = *(uint64_t *)(nil_oop + 8);
+        o_112 = ({
+    p_83 = nil_oop;
+    while (((p_83 & 7) == 0) && (((*(uint64_t *)(p_83 + 8)) & FWD_TAG) != 0)) {
+        p_83 = (*(uint64_t *)(p_83 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_79 = p_83;
+    r_follow_79; });
+        r_class_of_34 = *(uint64_t *)(o_112 + 8);
         goto exit_class_of_34;
     }
     if ((nil_oop & 7) == 2) {
@@ -5824,21 +7195,28 @@ exit_known_class_of_17:;
     n_208 = live_value_of(x_3);
     nd_22 = opt_nodes + n_208;
     if ((int32_t)nd_22->op == O_CONST) {
-        o_76 = (uint64_t)nd_22->aux;
+        o_113 = (uint64_t)nd_22->aux;
         r_known_class_of_18 = ({
-    if ((o_76 & 1) != 0) {
+    if ((o_113 & 1) != 0) {
         r_class_of_35 = cls_smallint;
         goto exit_class_of_35;
     }
-    if ((o_76 & 7) == 0) {
-        r_class_of_35 = *(uint64_t *)(o_76 + 8);
+    if ((o_113 & 7) == 0) {
+        o_114 = ({
+    p_84 = o_113;
+    while (((p_84 & 7) == 0) && (((*(uint64_t *)(p_84 + 8)) & FWD_TAG) != 0)) {
+        p_84 = (*(uint64_t *)(p_84 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_80 = p_84;
+    r_follow_80; });
+        r_class_of_35 = *(uint64_t *)(o_114 + 8);
         goto exit_class_of_35;
     }
-    if ((o_76 & 7) == 2) {
+    if ((o_113 & 7) == 2) {
         r_class_of_35 = cls_char;
         goto exit_class_of_35;
     }
-    if ((o_76 & 7) == 4) {
+    if ((o_113 & 7) == 4) {
         r_class_of_35 = cls_smallfloat;
         goto exit_class_of_35;
     }
@@ -5862,7 +7240,14 @@ exit_class_of_35:;
         goto exit_class_of_36;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_36 = *(uint64_t *)(nil_oop + 8);
+        o_115 = ({
+    p_85 = nil_oop;
+    while (((p_85 & 7) == 0) && (((*(uint64_t *)(p_85 + 8)) & FWD_TAG) != 0)) {
+        p_85 = (*(uint64_t *)(p_85 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_81 = p_85;
+    r_follow_81; });
+        r_class_of_36 = *(uint64_t *)(o_115 + 8);
         goto exit_class_of_36;
     }
     if ((nil_oop & 7) == 2) {
@@ -5931,21 +7316,28 @@ exit_known_class_of_18:;
     n_216 = live_value_of(x_3);
     nd_23 = opt_nodes + n_216;
     if ((int32_t)nd_23->op == O_CONST) {
-        o_77 = (uint64_t)nd_23->aux;
+        o_116 = (uint64_t)nd_23->aux;
         r_known_class_of_19 = ({
-    if ((o_77 & 1) != 0) {
+    if ((o_116 & 1) != 0) {
         r_class_of_37 = cls_smallint;
         goto exit_class_of_37;
     }
-    if ((o_77 & 7) == 0) {
-        r_class_of_37 = *(uint64_t *)(o_77 + 8);
+    if ((o_116 & 7) == 0) {
+        o_117 = ({
+    p_86 = o_116;
+    while (((p_86 & 7) == 0) && (((*(uint64_t *)(p_86 + 8)) & FWD_TAG) != 0)) {
+        p_86 = (*(uint64_t *)(p_86 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_82 = p_86;
+    r_follow_82; });
+        r_class_of_37 = *(uint64_t *)(o_117 + 8);
         goto exit_class_of_37;
     }
-    if ((o_77 & 7) == 2) {
+    if ((o_116 & 7) == 2) {
         r_class_of_37 = cls_char;
         goto exit_class_of_37;
     }
-    if ((o_77 & 7) == 4) {
+    if ((o_116 & 7) == 4) {
         r_class_of_37 = cls_smallfloat;
         goto exit_class_of_37;
     }
@@ -5969,7 +7361,14 @@ exit_class_of_37:;
         goto exit_class_of_38;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_38 = *(uint64_t *)(nil_oop + 8);
+        o_118 = ({
+    p_87 = nil_oop;
+    while (((p_87 & 7) == 0) && (((*(uint64_t *)(p_87 + 8)) & FWD_TAG) != 0)) {
+        p_87 = (*(uint64_t *)(p_87 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_83 = p_87;
+    r_follow_83; });
+        r_class_of_38 = *(uint64_t *)(o_118 + 8);
         goto exit_class_of_38;
     }
     if ((nil_oop & 7) == 2) {
@@ -6062,21 +7461,28 @@ exit_guard_3:;
     n_224 = live_value_of(x_3);
     nd_24 = opt_nodes + n_224;
     if ((int32_t)nd_24->op == O_CONST) {
-        o_78 = (uint64_t)nd_24->aux;
+        o_119 = (uint64_t)nd_24->aux;
         r_known_class_of_20 = ({
-    if ((o_78 & 1) != 0) {
+    if ((o_119 & 1) != 0) {
         r_class_of_39 = cls_smallint;
         goto exit_class_of_39;
     }
-    if ((o_78 & 7) == 0) {
-        r_class_of_39 = *(uint64_t *)(o_78 + 8);
+    if ((o_119 & 7) == 0) {
+        o_120 = ({
+    p_88 = o_119;
+    while (((p_88 & 7) == 0) && (((*(uint64_t *)(p_88 + 8)) & FWD_TAG) != 0)) {
+        p_88 = (*(uint64_t *)(p_88 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_84 = p_88;
+    r_follow_84; });
+        r_class_of_39 = *(uint64_t *)(o_120 + 8);
         goto exit_class_of_39;
     }
-    if ((o_78 & 7) == 2) {
+    if ((o_119 & 7) == 2) {
         r_class_of_39 = cls_char;
         goto exit_class_of_39;
     }
-    if ((o_78 & 7) == 4) {
+    if ((o_119 & 7) == 4) {
         r_class_of_39 = cls_smallfloat;
         goto exit_class_of_39;
     }
@@ -6100,7 +7506,14 @@ exit_class_of_39:;
         goto exit_class_of_40;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_40 = *(uint64_t *)(nil_oop + 8);
+        o_121 = ({
+    p_89 = nil_oop;
+    while (((p_89 & 7) == 0) && (((*(uint64_t *)(p_89 + 8)) & FWD_TAG) != 0)) {
+        p_89 = (*(uint64_t *)(p_89 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_85 = p_89;
+    r_follow_85; });
+        r_class_of_40 = *(uint64_t *)(o_121 + 8);
         goto exit_class_of_40;
     }
     if ((nil_oop & 7) == 2) {
@@ -6204,21 +7617,28 @@ exit_guard_4:;
     n_235 = live_value_of(x_3);
     nd_25 = opt_nodes + n_235;
     if ((int32_t)nd_25->op == O_CONST) {
-        o_79 = (uint64_t)nd_25->aux;
+        o_122 = (uint64_t)nd_25->aux;
         r_known_class_of_21 = ({
-    if ((o_79 & 1) != 0) {
+    if ((o_122 & 1) != 0) {
         r_class_of_41 = cls_smallint;
         goto exit_class_of_41;
     }
-    if ((o_79 & 7) == 0) {
-        r_class_of_41 = *(uint64_t *)(o_79 + 8);
+    if ((o_122 & 7) == 0) {
+        o_123 = ({
+    p_90 = o_122;
+    while (((p_90 & 7) == 0) && (((*(uint64_t *)(p_90 + 8)) & FWD_TAG) != 0)) {
+        p_90 = (*(uint64_t *)(p_90 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_86 = p_90;
+    r_follow_86; });
+        r_class_of_41 = *(uint64_t *)(o_123 + 8);
         goto exit_class_of_41;
     }
-    if ((o_79 & 7) == 2) {
+    if ((o_122 & 7) == 2) {
         r_class_of_41 = cls_char;
         goto exit_class_of_41;
     }
-    if ((o_79 & 7) == 4) {
+    if ((o_122 & 7) == 4) {
         r_class_of_41 = cls_smallfloat;
         goto exit_class_of_41;
     }
@@ -6242,7 +7662,14 @@ exit_class_of_41:;
         goto exit_class_of_42;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_42 = *(uint64_t *)(nil_oop + 8);
+        o_124 = ({
+    p_91 = nil_oop;
+    while (((p_91 & 7) == 0) && (((*(uint64_t *)(p_91 + 8)) & FWD_TAG) != 0)) {
+        p_91 = (*(uint64_t *)(p_91 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_87 = p_91;
+    r_follow_87; });
+        r_class_of_42 = *(uint64_t *)(o_124 + 8);
         goto exit_class_of_42;
     }
     if ((nil_oop & 7) == 2) {
@@ -6272,21 +7699,28 @@ exit_known_class_of_21:;
     n_236 = live_value_of(y_5);
     nd_26 = opt_nodes + n_236;
     if ((int32_t)nd_26->op == O_CONST) {
-        o_80 = (uint64_t)nd_26->aux;
+        o_125 = (uint64_t)nd_26->aux;
         r_known_class_of_22 = ({
-    if ((o_80 & 1) != 0) {
+    if ((o_125 & 1) != 0) {
         r_class_of_43 = cls_smallint;
         goto exit_class_of_43;
     }
-    if ((o_80 & 7) == 0) {
-        r_class_of_43 = *(uint64_t *)(o_80 + 8);
+    if ((o_125 & 7) == 0) {
+        o_126 = ({
+    p_92 = o_125;
+    while (((p_92 & 7) == 0) && (((*(uint64_t *)(p_92 + 8)) & FWD_TAG) != 0)) {
+        p_92 = (*(uint64_t *)(p_92 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_88 = p_92;
+    r_follow_88; });
+        r_class_of_43 = *(uint64_t *)(o_126 + 8);
         goto exit_class_of_43;
     }
-    if ((o_80 & 7) == 2) {
+    if ((o_125 & 7) == 2) {
         r_class_of_43 = cls_char;
         goto exit_class_of_43;
     }
-    if ((o_80 & 7) == 4) {
+    if ((o_125 & 7) == 4) {
         r_class_of_43 = cls_smallfloat;
         goto exit_class_of_43;
     }
@@ -6310,7 +7744,14 @@ exit_class_of_43:;
         goto exit_class_of_44;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_44 = *(uint64_t *)(nil_oop + 8);
+        o_127 = ({
+    p_93 = nil_oop;
+    while (((p_93 & 7) == 0) && (((*(uint64_t *)(p_93 + 8)) & FWD_TAG) != 0)) {
+        p_93 = (*(uint64_t *)(p_93 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_89 = p_93;
+    r_follow_89; });
+        r_class_of_44 = *(uint64_t *)(o_127 + 8);
         goto exit_class_of_44;
     }
     if ((nil_oop & 7) == 2) {
@@ -6340,21 +7781,28 @@ exit_known_class_of_22:;
     n_237 = live_value_of(x_3);
     nd_27 = opt_nodes + n_237;
     if ((int32_t)nd_27->op == O_CONST) {
-        o_81 = (uint64_t)nd_27->aux;
+        o_128 = (uint64_t)nd_27->aux;
         r_known_class_of_23 = ({
-    if ((o_81 & 1) != 0) {
+    if ((o_128 & 1) != 0) {
         r_class_of_45 = cls_smallint;
         goto exit_class_of_45;
     }
-    if ((o_81 & 7) == 0) {
-        r_class_of_45 = *(uint64_t *)(o_81 + 8);
+    if ((o_128 & 7) == 0) {
+        o_129 = ({
+    p_94 = o_128;
+    while (((p_94 & 7) == 0) && (((*(uint64_t *)(p_94 + 8)) & FWD_TAG) != 0)) {
+        p_94 = (*(uint64_t *)(p_94 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_90 = p_94;
+    r_follow_90; });
+        r_class_of_45 = *(uint64_t *)(o_129 + 8);
         goto exit_class_of_45;
     }
-    if ((o_81 & 7) == 2) {
+    if ((o_128 & 7) == 2) {
         r_class_of_45 = cls_char;
         goto exit_class_of_45;
     }
-    if ((o_81 & 7) == 4) {
+    if ((o_128 & 7) == 4) {
         r_class_of_45 = cls_smallfloat;
         goto exit_class_of_45;
     }
@@ -6378,7 +7826,14 @@ exit_class_of_45:;
         goto exit_class_of_46;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_46 = *(uint64_t *)(nil_oop + 8);
+        o_130 = ({
+    p_95 = nil_oop;
+    while (((p_95 & 7) == 0) && (((*(uint64_t *)(p_95 + 8)) & FWD_TAG) != 0)) {
+        p_95 = (*(uint64_t *)(p_95 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_91 = p_95;
+    r_follow_91; });
+        r_class_of_46 = *(uint64_t *)(o_130 + 8);
         goto exit_class_of_46;
     }
     if ((nil_oop & 7) == 2) {
@@ -6408,21 +7863,28 @@ exit_known_class_of_23:;
     n_238 = live_value_of(y_5);
     nd_28 = opt_nodes + n_238;
     if ((int32_t)nd_28->op == O_CONST) {
-        o_82 = (uint64_t)nd_28->aux;
+        o_131 = (uint64_t)nd_28->aux;
         r_known_class_of_24 = ({
-    if ((o_82 & 1) != 0) {
+    if ((o_131 & 1) != 0) {
         r_class_of_47 = cls_smallint;
         goto exit_class_of_47;
     }
-    if ((o_82 & 7) == 0) {
-        r_class_of_47 = *(uint64_t *)(o_82 + 8);
+    if ((o_131 & 7) == 0) {
+        o_132 = ({
+    p_96 = o_131;
+    while (((p_96 & 7) == 0) && (((*(uint64_t *)(p_96 + 8)) & FWD_TAG) != 0)) {
+        p_96 = (*(uint64_t *)(p_96 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_92 = p_96;
+    r_follow_92; });
+        r_class_of_47 = *(uint64_t *)(o_132 + 8);
         goto exit_class_of_47;
     }
-    if ((o_82 & 7) == 2) {
+    if ((o_131 & 7) == 2) {
         r_class_of_47 = cls_char;
         goto exit_class_of_47;
     }
-    if ((o_82 & 7) == 4) {
+    if ((o_131 & 7) == 4) {
         r_class_of_47 = cls_smallfloat;
         goto exit_class_of_47;
     }
@@ -6446,7 +7908,14 @@ exit_class_of_47:;
         goto exit_class_of_48;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_48 = *(uint64_t *)(nil_oop + 8);
+        o_133 = ({
+    p_97 = nil_oop;
+    while (((p_97 & 7) == 0) && (((*(uint64_t *)(p_97 + 8)) & FWD_TAG) != 0)) {
+        p_97 = (*(uint64_t *)(p_97 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_93 = p_97;
+    r_follow_93; });
+        r_class_of_48 = *(uint64_t *)(o_133 + 8);
         goto exit_class_of_48;
     }
     if ((nil_oop & 7) == 2) {
@@ -6525,8 +7994,8 @@ exit_arith_flags_2:;
         r_saw_only_numbers_at_2 = true;
         goto exit_saw_only_numbers_at_2;
     }
-    for (i_46 = 0; i_46 <= 3; i_46++) {
-        c_5 = site_3->classes[i_46];
+    for (i_45 = 0; i_45 <= 3; i_45++) {
+        c_5 = site_3->classes[i_45];
         if ((c_5 != 0) && ((c_5 != cls_smallint) && ((c_5 != cls_smallfloat) && (c_5 != cls_boxedfloat)))) {
             r_saw_only_numbers_at_2 = false;
             goto exit_saw_only_numbers_at_2;
@@ -6537,9 +8006,9 @@ exit_saw_only_numbers_at_2:;
     r_saw_only_numbers_at_2; }) && (((fl_2 & FB_FLOAT) != 0) || ({
     m_47 = (opt_acts + a)->method;
     ({
-    for (i_47 = 0; i_47 <= ob_ana_count - 1; i_47++) {
-        if (ob_ana_methods[i_47] == m_47) {
-            r_saw_float_in_2 = ob_ana_float[i_47];
+    for (i_46 = 0; i_46 <= ob_ana_count - 1; i_46++) {
+        if (ob_ana_methods[i_46] == m_47) {
+            r_saw_float_in_2 = ob_ana_float[i_46];
             goto exit_saw_float_in_2;
         }
     }
@@ -6555,8 +8024,8 @@ exit_saw_float_in_2:;
         r_saw_only_ints_at_2 = true;
         goto exit_saw_only_ints_at_2;
     }
-    for (i_48 = 0; i_48 <= 3; i_48++) {
-        if ((site_4->classes[i_48] != 0) && (site_4->classes[i_48] != cls_smallint)) {
+    for (i_47 = 0; i_47 <= 3; i_47++) {
+        if ((site_4->classes[i_47] != 0) && (site_4->classes[i_47] != cls_smallint)) {
             r_saw_only_ints_at_2 = false;
             goto exit_saw_only_ints_at_2;
         }
@@ -6705,16 +8174,16 @@ exit_guard_int_8:;
                 goto exit_special_2;
             }
         }
-        o_83 = object_memory_special(SO_SPECIAL_SELECTORS);
-        sel_3 = *(uint64_t *)(o_83 + 16 + 8 * k_5);
+        o_134 = object_memory_special(SO_SPECIAL_SELECTORS);
+        sel_3 = *(uint64_t *)(o_134 + 16 + 8 * k_5);
         if (((jit_flags & JIT_FLAG_BLOCKS) != 0) && (({
     if (!(((sel_3 & 7) == 0) && ((int32_t)(((*(uint64_t *)sel_3) >> H_FMT_SHIFT) & H_FMT_MASK) >= F_BYTES))) {
         r_is_value_selector_7 = false;
         goto exit_is_value_selector_7;
     }
     n_261 = (int64_t)byte_size(sel_3);
-    b_10 = (uint8_t *)(sel_3 + 16);
-    if (!((n_261 >= 5) && ((b_10[0] == 118) && ((b_10[1] == 97) && ((b_10[2] == 108) && ((b_10[3] == 117) && (b_10[4] == 101))))))) {
+    b_45 = (uint8_t *)(sel_3 + 16);
+    if (!((n_261 >= 5) && ((b_45[0] == 118) && ((b_45[1] == 97) && ((b_45[2] == 108) && ((b_45[3] == 117) && (b_45[4] == 101))))))) {
         r_is_value_selector_7 = false;
         goto exit_is_value_selector_7;
     }
@@ -6726,8 +8195,8 @@ exit_guard_int_8:;
         r_is_value_selector_7 = false;
         goto exit_is_value_selector_7;
     }
-    for (i_49 = 0; i_49 <= n_261 / 6 - 1; i_49++) {
-        if (!((b_10[6 * i_49] == 118) && (b_10[6 * i_49 + 5] == 58))) {
+    for (i_48 = 0; i_48 <= n_261 / 6 - 1; i_48++) {
+        if (!((b_45[6 * i_48] == 118) && (b_45[6 * i_48 + 5] == 58))) {
             r_is_value_selector_7 = false;
             goto exit_is_value_selector_7;
         }
@@ -6753,8 +8222,8 @@ exit_is_value_selector_7:;
         goto exit_is_value_selector_8;
     }
     n_263 = (int64_t)byte_size(sel_3);
-    b_11 = (uint8_t *)(sel_3 + 16);
-    if (!((n_263 >= 5) && ((b_11[0] == 118) && ((b_11[1] == 97) && ((b_11[2] == 108) && ((b_11[3] == 117) && (b_11[4] == 101))))))) {
+    b_46 = (uint8_t *)(sel_3 + 16);
+    if (!((n_263 >= 5) && ((b_46[0] == 118) && ((b_46[1] == 97) && ((b_46[2] == 108) && ((b_46[3] == 117) && (b_46[4] == 101))))))) {
         r_is_value_selector_8 = false;
         goto exit_is_value_selector_8;
     }
@@ -6766,8 +8235,8 @@ exit_is_value_selector_7:;
         r_is_value_selector_8 = false;
         goto exit_is_value_selector_8;
     }
-    for (i_50 = 0; i_50 <= n_263 / 6 - 1; i_50++) {
-        if (!((b_11[6 * i_50] == 118) && (b_11[6 * i_50 + 5] == 58))) {
+    for (i_49 = 0; i_49 <= n_263 / 6 - 1; i_49++) {
+        if (!((b_46[6 * i_49] == 118) && (b_46[6 * i_49 + 5] == 58))) {
             r_is_value_selector_8 = false;
             goto exit_is_value_selector_8;
         }
@@ -6787,8 +8256,8 @@ exit_is_value_selector_8:;
         goto exit_is_value_selector_9;
     }
     n_264 = (int64_t)byte_size(sel_3);
-    b_12 = (uint8_t *)(sel_3 + 16);
-    if (!((n_264 >= 5) && ((b_12[0] == 118) && ((b_12[1] == 97) && ((b_12[2] == 108) && ((b_12[3] == 117) && (b_12[4] == 101))))))) {
+    b_47 = (uint8_t *)(sel_3 + 16);
+    if (!((n_264 >= 5) && ((b_47[0] == 118) && ((b_47[1] == 97) && ((b_47[2] == 108) && ((b_47[3] == 117) && (b_47[4] == 101))))))) {
         r_is_value_selector_9 = false;
         goto exit_is_value_selector_9;
     }
@@ -6800,8 +8269,8 @@ exit_is_value_selector_8:;
         r_is_value_selector_9 = false;
         goto exit_is_value_selector_9;
     }
-    for (i_51 = 0; i_51 <= n_264 / 6 - 1; i_51++) {
-        if (!((b_12[6 * i_51] == 118) && (b_12[6 * i_51 + 5] == 58))) {
+    for (i_50 = 0; i_50 <= n_264 / 6 - 1; i_50++) {
+        if (!((b_47[6 * i_50] == 118) && (b_47[6 * i_50 + 5] == 58))) {
             r_is_value_selector_9 = false;
             goto exit_is_value_selector_9;
         }
@@ -6832,12 +8301,12 @@ exit_is_value_selector_9:;
     r_add_83; });
         ob_safe_epoch = ob_safe_epoch + 1;
         args_3 = alloc_operands(argc_3 + 1);
-        for (i_52 = 0; i_52 <= argc_3; i_52++) {
-            i_53 = args_3 + i_52;
-            i_54 = r_4 + i_52;
-            var_78 = (opt_acts + a)->var_base + i_54;
+        for (i_51 = 0; i_51 <= argc_3; i_51++) {
+            i_52 = args_3 + i_51;
+            i_53 = r_4 + i_51;
+            var_78 = (opt_acts + a)->var_base + i_53;
             v_47 = opt_builder_read(var_78, ob_cur_block);
-            opt_operands[i_53] = v_47;
+            opt_operands[i_52] = v_47;
         }
         (opt_nodes + n_265)->args = args_3;
         (opt_nodes + n_265)->nargs = (uint16_t)(argc_3 + 1);
@@ -6847,8 +8316,20 @@ exit_is_value_selector_9:;
             (opt_nodes + n_265)->aux2 = (opt_nodes + n_265)->aux2 | SI_PERFORMED;
         }
         m_48 = (opt_acts + a)->method;
-        o_84 = *(uint64_t *)(m_48 + 16 + 24);
-        op_12 = ((uint8_t *)(o_84 + 16))[pc];
+        o_135 = ({
+    b_48 = *(uint64_t *)(m_48 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_48 = ({
+    p_98 = b_48;
+    while (((p_98 & 7) == 0) && (((*(uint64_t *)(p_98 + 8)) & FWD_TAG) != 0)) {
+        p_98 = (*(uint64_t *)(p_98 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_94 = p_98;
+    r_follow_94; });
+    }
+    r_bytecodes_of_36 = b_48;
+    r_bytecodes_of_36; });
+        op_12 = ((uint8_t *)(o_135 + 16))[pc];
         (opt_nodes + n_265)->state = state_act(a, (int32_t)(pc + ({
     if (op_12 < 0x68) {
         r_length_of_4 = 1;
@@ -6931,16 +8412,52 @@ exit_length_of_4:;
         v = ({
     pc_23 = pc + 1;
     m_49 = (opt_acts + a)->method;
-    o_85 = *(uint64_t *)(m_49 + 16 + 24);
-    na = ((uint8_t *)(o_85 + 16))[pc_23];
+    o_136 = ({
+    b_49 = *(uint64_t *)(m_49 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_49 = ({
+    p_99 = b_49;
+    while (((p_99 & 7) == 0) && (((*(uint64_t *)(p_99 + 8)) & FWD_TAG) != 0)) {
+        p_99 = (*(uint64_t *)(p_99 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_95 = p_99;
+    r_follow_95; });
+    }
+    r_bytecodes_of_37 = b_49;
+    r_bytecodes_of_37; });
+    na = ((uint8_t *)(o_136 + 16))[pc_23];
     pc_24 = pc + 2;
     m_50 = (opt_acts + a)->method;
-    o_86 = *(uint64_t *)(m_50 + 16 + 24);
-    nt = ((uint8_t *)(o_86 + 16))[pc_24];
+    o_137 = ({
+    b_50 = *(uint64_t *)(m_50 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_50 = ({
+    p_100 = b_50;
+    while (((p_100 & 7) == 0) && (((*(uint64_t *)(p_100 + 8)) & FWD_TAG) != 0)) {
+        p_100 = (*(uint64_t *)(p_100 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_96 = p_100;
+    r_follow_96; });
+    }
+    r_bytecodes_of_38 = b_50;
+    r_bytecodes_of_38; });
+    nt = ((uint8_t *)(o_137 + 16))[pc_24];
     pc_25 = pc + 3;
     m_51 = (opt_acts + a)->method;
-    o_87 = *(uint64_t *)(m_51 + 16 + 24);
-    fs = ((uint8_t *)(o_87 + 16))[pc_25];
+    o_138 = ({
+    b_51 = *(uint64_t *)(m_51 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_51 = ({
+    p_101 = b_51;
+    while (((p_101 & 7) == 0) && (((*(uint64_t *)(p_101 + 8)) & FWD_TAG) != 0)) {
+        p_101 = (*(uint64_t *)(p_101 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_97 = p_101;
+    r_follow_97; });
+    }
+    r_bytecodes_of_39 = b_51;
+    r_bytecodes_of_39; });
+    fs = ((uint8_t *)(o_138 + 16))[pc_25];
     n_270 = ({
     n_271 = new_node(O_CLOSURE, R_OOP);
     append(n_271, ob_cur_block);
@@ -6969,21 +8486,69 @@ exit_length_of_4:;
     exit_write_43:;
         pc_26 = pc + 4;
         m_52 = (opt_acts + a)->method;
-        o_88 = *(uint64_t *)(m_52 + 16 + 24);
+        o_139 = ({
+    b_52 = *(uint64_t *)(m_52 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_52 = ({
+    p_102 = b_52;
+    while (((p_102 & 7) == 0) && (((*(uint64_t *)(p_102 + 8)) & FWD_TAG) != 0)) {
+        p_102 = (*(uint64_t *)(p_102 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_98 = p_102;
+    r_follow_98; });
+    }
+    r_bytecodes_of_40 = b_52;
+    r_bytecodes_of_40; });
         pc_27 = pc + 5;
         m_53 = (opt_acts + a)->method;
-        o_89 = *(uint64_t *)(m_53 + 16 + 24);
-        return (int32_t)(pc + 6 + ((((int64_t)((uint8_t *)(o_88 + 16))[pc_26]) << 8) | ((uint8_t *)(o_89 + 16))[pc_27]));
+        o_140 = ({
+    b_53 = *(uint64_t *)(m_53 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_53 = ({
+    p_103 = b_53;
+    while (((p_103 & 7) == 0) && (((*(uint64_t *)(p_103 + 8)) & FWD_TAG) != 0)) {
+        p_103 = (*(uint64_t *)(p_103 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_99 = p_103;
+    r_follow_99; });
+    }
+    r_bytecodes_of_41 = b_53;
+    r_bytecodes_of_41; });
+        return (int32_t)(pc + 6 + ((((int64_t)((uint8_t *)(o_139 + 16))[pc_26]) << 8) | ((uint8_t *)(o_140 + 16))[pc_27]));
     }
     if ((op >= 0x8A) && (op <= 0x8C)) {
         m_54 = (opt_acts + a)->method;
-        o_90 = *(uint64_t *)(m_54 + 16 + 24);
-        op_13 = ((uint8_t *)(o_90 + 16))[pc];
+        o_141 = ({
+    b_54 = *(uint64_t *)(m_54 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_54 = ({
+    p_104 = b_54;
+    while (((p_104 & 7) == 0) && (((*(uint64_t *)(p_104 + 8)) & FWD_TAG) != 0)) {
+        p_104 = (*(uint64_t *)(p_104 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_100 = p_104;
+    r_follow_100; });
+    }
+    r_bytecodes_of_42 = b_54;
+    r_bytecodes_of_42; });
+        op_13 = ((uint8_t *)(o_141 + 16))[pc];
         t_3 = a;
         pc_28 = pc + 1;
         m_55 = (opt_acts + a)->method;
-        o_91 = *(uint64_t *)(m_55 + 16 + 24);
-        lv = (int32_t)((uint8_t *)(o_91 + 16))[pc_28];
+        o_142 = ({
+    b_55 = *(uint64_t *)(m_55 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_55 = ({
+    p_105 = b_55;
+    while (((p_105 & 7) == 0) && (((*(uint64_t *)(p_105 + 8)) & FWD_TAG) != 0)) {
+        p_105 = (*(uint64_t *)(p_105 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_101 = p_105;
+    r_follow_101; });
+    }
+    r_bytecodes_of_43 = b_55;
+    r_bytecodes_of_43; });
+        lv = (int32_t)((uint8_t *)(o_142 + 16))[pc_28];
         while ((lv > 0) && ((opt_acts + t_3)->outer >= 0)) {
             t_3 = (opt_acts + t_3)->outer;
             lv = lv - 1;
@@ -6992,8 +8557,20 @@ exit_length_of_4:;
             if ((t_3 == 0) && (ob_unit_start > 0)) {
                 pc_29 = pc + 2;
                 m_56 = (opt_acts + a)->method;
-                o_92 = *(uint64_t *)(m_56 + 16 + 24);
-                i_55 = ((uint8_t *)(o_92 + 16))[pc_29];
+                o_143 = ({
+    b_56 = *(uint64_t *)(m_56 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_56 = ({
+    p_106 = b_56;
+    while (((p_106 & 7) == 0) && (((*(uint64_t *)(p_106 + 8)) & FWD_TAG) != 0)) {
+        p_106 = (*(uint64_t *)(p_106 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_102 = p_106;
+    r_follow_102; });
+    }
+    r_bytecodes_of_44 = b_56;
+    r_bytecodes_of_44; });
+                i_54 = ((uint8_t *)(o_143 + 16))[pc_29];
                 c_6 = (opt_acts + 0)->closure;
                 op_14 = op_13 == 0x8A ? O_OUTERLOAD : O_OUTERSTORE;
                 rep = op_13 == 0x8A ? R_OOP : R_NONE;
@@ -7004,7 +8581,7 @@ exit_length_of_4:;
     r_add_87; });
                 (opt_nodes + n_275)->a = c_6;
                 (opt_nodes + n_275)->aux = lv;
-                (opt_nodes + n_275)->aux2 = i_55;
+                (opt_nodes + n_275)->aux2 = i_54;
                 if (op_13 == 0x8A) {
                     var_81 = (opt_acts + a)->var_base + d;
                     if ((var_81 < OPT_MAX_VARS) && (ob_arg_flags[var_81] == 2)) {
@@ -7022,8 +8599,8 @@ exit_length_of_4:;
                 exit_write_44:;
                     goto exit_outer_temp;
                 }
-                i_56 = d - 1;
-                var_82 = (opt_acts + a)->var_base + i_56;
+                i_55 = d - 1;
+                var_82 = (opt_acts + a)->var_base + i_55;
                 (opt_nodes + n_275)->b = opt_builder_read(var_82, ob_cur_block);
             exit_outer_temp:;
                 goto exit_outer_temp_2;
@@ -7031,8 +8608,20 @@ exit_length_of_4:;
             if ((opt_acts + t_3)->outer == -2) {
                 pc_30 = pc + 2;
                 m_57 = (opt_acts + a)->method;
-                o_93 = *(uint64_t *)(m_57 + 16 + 24);
-                i_57 = ((uint8_t *)(o_93 + 16))[pc_30];
+                o_144 = ({
+    b_57 = *(uint64_t *)(m_57 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_57 = ({
+    p_107 = b_57;
+    while (((p_107 & 7) == 0) && (((*(uint64_t *)(p_107 + 8)) & FWD_TAG) != 0)) {
+        p_107 = (*(uint64_t *)(p_107 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_103 = p_107;
+    r_follow_103; });
+    }
+    r_bytecodes_of_45 = b_57;
+    r_bytecodes_of_45; });
+                i_56 = ((uint8_t *)(o_144 + 16))[pc_30];
                 c_7 = (opt_acts + t_3)->closure;
                 op_15 = op_13 == 0x8A ? O_OUTERLOAD : O_OUTERSTORE;
                 rep_2 = op_13 == 0x8A ? R_OOP : R_NONE;
@@ -7043,7 +8632,7 @@ exit_length_of_4:;
     r_add_89; });
                 (opt_nodes + n_280)->a = c_7;
                 (opt_nodes + n_280)->aux = lv;
-                (opt_nodes + n_280)->aux2 = i_57;
+                (opt_nodes + n_280)->aux2 = i_56;
                 if (op_13 == 0x8A) {
                     var_83 = (opt_acts + a)->var_base + d;
                     if ((var_83 < OPT_MAX_VARS) && (ob_arg_flags[var_83] == 2)) {
@@ -7061,8 +8650,8 @@ exit_length_of_4:;
                 exit_write_45:;
                     goto exit_outer_temp_3;
                 }
-                i_58 = d - 1;
-                var_84 = (opt_acts + a)->var_base + i_58;
+                i_57 = d - 1;
+                var_84 = (opt_acts + a)->var_base + i_57;
                 (opt_nodes + n_280)->b = opt_builder_read(var_84, ob_cur_block);
             exit_outer_temp_3:;
                 goto exit_outer_temp_2;
@@ -7081,9 +8670,21 @@ exit_length_of_4:;
         if (op_13 == 0x8A) {
             pc_31 = pc + 2;
             m_58 = (opt_acts + a)->method;
-            o_94 = *(uint64_t *)(m_58 + 16 + 24);
-            i_59 = ((uint8_t *)(o_94 + 16))[pc_31];
-            var_85 = (opt_acts + t_3)->var_base + i_59;
+            o_145 = ({
+    b_58 = *(uint64_t *)(m_58 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_58 = ({
+    p_108 = b_58;
+    while (((p_108 & 7) == 0) && (((*(uint64_t *)(p_108 + 8)) & FWD_TAG) != 0)) {
+        p_108 = (*(uint64_t *)(p_108 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_104 = p_108;
+    r_follow_104; });
+    }
+    r_bytecodes_of_46 = b_58;
+    r_bytecodes_of_46; });
+            i_58 = ((uint8_t *)(o_145 + 16))[pc_31];
+            var_85 = (opt_acts + t_3)->var_base + i_58;
             v_49 = opt_builder_read(var_85, ob_cur_block);
             var_86 = (opt_acts + a)->var_base + d;
             if ((var_86 < OPT_MAX_VARS) && (ob_arg_flags[var_86] == 2)) {
@@ -7101,14 +8702,26 @@ exit_length_of_4:;
         exit_write_46:;
             goto exit_outer_temp_2;
         }
-        i_60 = d - 1;
-        var_87 = (opt_acts + a)->var_base + i_60;
+        i_59 = d - 1;
+        var_87 = (opt_acts + a)->var_base + i_59;
         v_48 = opt_builder_read(var_87, ob_cur_block);
         pc_32 = pc + 2;
         m_59 = (opt_acts + a)->method;
-        o_95 = *(uint64_t *)(m_59 + 16 + 24);
-        i_61 = ((uint8_t *)(o_95 + 16))[pc_32];
-        var_88 = (opt_acts + t_3)->var_base + i_61;
+        o_146 = ({
+    b_59 = *(uint64_t *)(m_59 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_59 = ({
+    p_109 = b_59;
+    while (((p_109 & 7) == 0) && (((*(uint64_t *)(p_109 + 8)) & FWD_TAG) != 0)) {
+        p_109 = (*(uint64_t *)(p_109 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_105 = p_109;
+    r_follow_105; });
+    }
+    r_bytecodes_of_47 = b_59;
+    r_bytecodes_of_47; });
+        i_60 = ((uint8_t *)(o_146 + 16))[pc_32];
+        var_88 = (opt_acts + t_3)->var_base + i_60;
         if ((var_88 < OPT_MAX_VARS) && (ob_arg_flags[var_88] == 2)) {
             n_288 = ({
     n_289 = new_node(O_STORESLOT, R_NONE);
@@ -7126,8 +8739,8 @@ exit_length_of_4:;
         return next;
     }
     if (op == 0x7C) {
-        i_62 = d - 1;
-        var_89 = (opt_acts + a)->var_base + i_62;
+        i_61 = d - 1;
+        var_89 = (opt_acts + a)->var_base + i_61;
         v_50 = opt_builder_read(var_89, ob_cur_block);
         h = (opt_acts + a)->home;
         if ((h < 0) && (ob_foreign_depth > 0)) {
@@ -7197,8 +8810,20 @@ exit_length_of_4:;
     if (op == 0x94) {
         pc_33 = pc + 1;
         m_60 = (opt_acts + a)->method;
-        o_96 = *(uint64_t *)(m_60 + 16 + 24);
-        k_7 = (int32_t)((uint8_t *)(o_96 + 16))[pc_33];
+        o_147 = ({
+    b_60 = *(uint64_t *)(m_60 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_60 = ({
+    p_110 = b_60;
+    while (((p_110 & 7) == 0) && (((*(uint64_t *)(p_110 + 8)) & FWD_TAG) != 0)) {
+        p_110 = (*(uint64_t *)(p_110 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_106 = p_110;
+    r_follow_106; });
+    }
+    r_bytecodes_of_48 = b_60;
+    r_bytecodes_of_48; });
+        k_7 = (int32_t)((uint8_t *)(o_147 + 16))[pc_33];
         n_298 = ({
     n_299 = new_node(O_MKARRAY, R_OOP);
     append(n_299, ob_cur_block);
@@ -7206,12 +8831,12 @@ exit_length_of_4:;
     r_add_96; });
         ob_safe_epoch = ob_safe_epoch + 1;
         args_4 = alloc_operands(k_7);
-        for (i_63 = 0; i_63 <= k_7 - 1; i_63++) {
-            i_64 = args_4 + i_63;
-            i_65 = d - k_7 + i_63;
-            var_91 = (opt_acts + a)->var_base + i_65;
+        for (i_62 = 0; i_62 <= k_7 - 1; i_62++) {
+            i_63 = args_4 + i_62;
+            i_64 = d - k_7 + i_62;
+            var_91 = (opt_acts + a)->var_base + i_64;
             v_51 = opt_builder_read(var_91, ob_cur_block);
-            opt_operands[i_64] = v_51;
+            opt_operands[i_63] = v_51;
         }
         (opt_nodes + n_298)->args = args_4;
         (opt_nodes + n_298)->nargs = (uint16_t)k_7;
@@ -7374,6 +8999,10 @@ static void opt_builder_float_arith(int32_t k, int32_t x, int32_t y, int32_t pc,
     int32_t var;
     int32_t v;
     oop m;
+    uint64_t r_bytecodes_of;
+    uint64_t b;
+    uint64_t r_follow;
+    uint64_t p;
     uint64_t o_2;
     uint8_t op_2;
     int64_t r_length_of;
@@ -7430,7 +9059,7 @@ static void opt_builder_float_arith(int32_t k, int32_t x, int32_t y, int32_t pc,
     uint64_t v_3;
     uint64_t r_constant_double;
     uint64_t r_2;
-    uint64_t b;
+    uint64_t b_2;
     int32_t v_4;
     int32_t r_unbox_float;
     opt_node *nd_2;
@@ -7561,7 +9190,19 @@ static void opt_builder_float_arith(int32_t k, int32_t x, int32_t y, int32_t pc,
                 (opt_nodes + n_11)->aux2 = (opt_nodes + n_11)->aux2 | SI_PERFORMED;
             }
             m = (opt_acts + a)->method;
-            o_2 = *(uint64_t *)(m + 16 + 24);
+            o_2 = ({
+    b = *(uint64_t *)(m + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b = ({
+    p = b;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_bytecodes_of = b;
+    r_bytecodes_of; });
             op_2 = ((uint8_t *)(o_2 + 16))[pc];
             (opt_nodes + n_11)->state = state_act(a, (int32_t)(pc + ({
     if (op_2 < 0x68) {
@@ -7830,8 +9471,8 @@ exit_guard_int_2:;
         r_constant_double = r_2 << 63;
         goto exit_constant_double;
     }
-    b = r_2 + 8070450532247928832ULL;
-    r_constant_double = (b >> 1) | (b << 63);
+    b_2 = r_2 + 8070450532247928832ULL;
+    r_constant_double = (b_2 >> 1) | (b_2 << 63);
 exit_constant_double:;
     r_constant_double; }) == 0x4000000000000000LL; }));
 exit_is_two:;
@@ -8001,6 +9642,10 @@ static void opt_builder_float_arith(int32_t k, int32_t x, int32_t y, int32_t pc,
     int32_t var;
     int32_t v;
     oop m;
+    uint64_t r_bytecodes_of;
+    uint64_t b;
+    uint64_t r_follow;
+    uint64_t p;
     uint64_t o_2;
     uint8_t op_2;
     int64_t r_length_of;
@@ -8057,21 +9702,21 @@ static void opt_builder_float_arith(int32_t k, int32_t x, int32_t y, int32_t pc,
     uint64_t v_3;
     uint64_t r_constant_double;
     uint64_t r_2;
-    uint64_t b;
+    uint64_t b_2;
     bool r_is_two_2;
     int32_t n_36;
     opt_node *nd_2;
     uint64_t v_4;
     uint64_t r_constant_double_2;
     uint64_t r_3;
-    uint64_t b_2;
+    uint64_t b_3;
     bool r_is_two_3;
     int32_t n_37;
     opt_node *nd_3;
     uint64_t v_5;
     uint64_t r_constant_double_3;
     uint64_t r_4;
-    uint64_t b_3;
+    uint64_t b_4;
     int32_t v_6;
     int32_t r_unbox_float;
     opt_node *nd_4;
@@ -8202,7 +9847,19 @@ static void opt_builder_float_arith(int32_t k, int32_t x, int32_t y, int32_t pc,
                 (opt_nodes + n_11)->aux2 = (opt_nodes + n_11)->aux2 | SI_PERFORMED;
             }
             m = (opt_acts + a)->method;
-            o_2 = *(uint64_t *)(m + 16 + 24);
+            o_2 = ({
+    b = *(uint64_t *)(m + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b = ({
+    p = b;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_bytecodes_of = b;
+    r_bytecodes_of; });
             op_2 = ((uint8_t *)(o_2 + 16))[pc];
             (opt_nodes + n_11)->state = state_act(a, (int32_t)(pc + ({
     if (op_2 < 0x68) {
@@ -8470,8 +10127,8 @@ exit_guard_int_2:;
         r_constant_double = r_2 << 63;
         goto exit_constant_double;
     }
-    b = r_2 + 8070450532247928832ULL;
-    r_constant_double = (b >> 1) | (b << 63);
+    b_2 = r_2 + 8070450532247928832ULL;
+    r_constant_double = (b_2 >> 1) | (b_2 << 63);
 exit_constant_double:;
     r_constant_double; }) == 0x4000000000000000LL; }));
 exit_is_two:;
@@ -8494,8 +10151,8 @@ exit_is_two:;
         r_constant_double_2 = r_3 << 63;
         goto exit_constant_double_2;
     }
-    b_2 = r_3 + 8070450532247928832ULL;
-    r_constant_double_2 = (b_2 >> 1) | (b_2 << 63);
+    b_3 = r_3 + 8070450532247928832ULL;
+    r_constant_double_2 = (b_3 >> 1) | (b_3 << 63);
 exit_constant_double_2:;
     r_constant_double_2; }) == 0x4000000000000000LL; }));
 exit_is_two_2:;
@@ -8519,8 +10176,8 @@ exit_is_two_2:;
         r_constant_double_3 = r_4 << 63;
         goto exit_constant_double_3;
     }
-    b_3 = r_4 + 8070450532247928832ULL;
-    r_constant_double_3 = (b_3 >> 1) | (b_3 << 63);
+    b_4 = r_4 + 8070450532247928832ULL;
+    r_constant_double_3 = (b_4 >> 1) | (b_4 << 63);
 exit_constant_double_3:;
     r_constant_double_3; }) == 0x4000000000000000LL; }));
 exit_is_two_3:;
@@ -8664,7 +10321,15 @@ static oop foreign_closure_of(int32_t v, int32_t n, int32_t pc, int32_t a)
     uint64_t m;
     uint64_t o_2;
     int32_t sp;
+    uint64_t r_bytecodes_of;
+    uint64_t b;
+    uint64_t r_follow;
+    uint64_t p;
     uint64_t o_3;
+    uint64_t r_bytecodes_of_2;
+    uint64_t b_2;
+    uint64_t r_follow_2;
+    uint64_t p_2;
     uint64_t o_4;
     int32_t size;
     int32_t i;
@@ -8690,8 +10355,32 @@ static oop foreign_closure_of(int32_t v, int32_t n, int32_t pc, int32_t a)
     m = *(uint64_t *)(ctx + 16 + 24);
     o_2 = *(uint64_t *)(c + 16 + 8);
     sp = (int32_t)(((int64_t)o_2) >> 1);
-    o_3 = *(uint64_t *)(m + 16 + 24);
-    o_4 = *(uint64_t *)(m + 16 + 24);
+    o_3 = ({
+    b = *(uint64_t *)(m + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b = ({
+    p = b;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_bytecodes_of = b;
+    r_bytecodes_of; });
+    o_4 = ({
+    b_2 = *(uint64_t *)(m + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_2 = ({
+    p_2 = b_2;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)(p_2 + 8)) & FWD_TAG) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_2;
+    r_follow_2; });
+    }
+    r_bytecodes_of_2 = b_2;
+    r_bytecodes_of_2; });
     size = (int32_t)((((int64_t)((uint8_t *)(o_3 + 16))[sp - 2]) << 8) | ((uint8_t *)(o_4 + 16))[sp - 1]);
     if (ob_inlined + size > OPT_INLINE_BUDGET) {
         return nil_oop;
@@ -8721,7 +10410,7 @@ static uint64_t frame_class_of(int32_t v)
         return 0ULL;
     }
     o = ob_frame->fp[nd->aux];
-    if (!((o & 7) == 0)) {
+    if (!(((o & 7) == 0) && (!(((o & 7) == 0) && (((*(uint64_t *)(o + 8)) & FWD_TAG) != 0))))) {
         return 0ULL;
     }
     cls = *(uint64_t *)(o + 8);
@@ -8802,10 +10491,19 @@ static bool generic_bound_ffi_call(uint64_t sel, int32_t argc, int32_t pc, int32
     opt_node *nd;
     uint64_t o;
     oop r_class_of;
+    uint64_t r_follow;
+    uint64_t p;
+    uint64_t o_2;
     oop r_class_of_2;
+    oop r_follow_2;
+    oop p_2;
+    oop o_3;
     oop cls;
     oop owner;
     oop r_class_of_3;
+    oop r_follow_3;
+    oop p_3;
+    oop o_4;
     feedback_site *site;
     uint64_t m;
     var = (opt_acts + a)->var_base + r;
@@ -8821,7 +10519,14 @@ static bool generic_bound_ffi_call(uint64_t sel, int32_t argc, int32_t pc, int32
         goto exit_class_of;
     }
     if ((o & 7) == 0) {
-        r_class_of = *(uint64_t *)(o + 8);
+        o_2 = ({
+    p = o;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+        r_class_of = *(uint64_t *)(o_2 + 8);
         goto exit_class_of;
     }
     if ((o & 7) == 2) {
@@ -8852,7 +10557,14 @@ exit_class_of:;
         goto exit_class_of_2;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_2 = *(uint64_t *)(nil_oop + 8);
+        o_3 = ({
+    p_2 = nil_oop;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)(p_2 + 8)) & FWD_TAG) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_2;
+    r_follow_2; });
+        r_class_of_2 = *(uint64_t *)(o_3 + 8);
         goto exit_class_of_2;
     }
     if ((nil_oop & 7) == 2) {
@@ -8888,7 +10600,14 @@ exit_known_class_of:;
         goto exit_class_of_3;
     }
     if ((owner & 7) == 0) {
-        r_class_of_3 = *(uint64_t *)(owner + 8);
+        o_4 = ({
+    p_3 = owner;
+    while (((p_3 & 7) == 0) && (((*(uint64_t *)(p_3 + 8)) & FWD_TAG) != 0)) {
+        p_3 = (*(uint64_t *)(p_3 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_3 = p_3;
+    r_follow_3; });
+        r_class_of_3 = *(uint64_t *)(o_4 + 8);
         goto exit_class_of_3;
     }
     if ((owner & 7) == 2) {
@@ -8942,7 +10661,7 @@ static oop guessed_class_of(int32_t x)
     n = live_value_of(x);
     if ((int32_t)(opt_nodes + n)->op == O_OUTERLOAD) {
         o = known_object(n);
-        if ((o != 0) && (((o & 7) == 0) && ((*(uint64_t *)(o + 8) != cls_block) && (*(uint64_t *)(o + 8) != cls_context)))) {
+        if ((o != 0) && (((o & 7) == 0) && ((!(((o & 7) == 0) && (((*(uint64_t *)(o + 8)) & FWD_TAG) != 0))) && ((*(uint64_t *)(o + 8) != cls_block) && (*(uint64_t *)(o + 8) != cls_context))))) {
             return *(uint64_t *)(o + 8);
         }
     }
@@ -8960,9 +10679,25 @@ bool inlinable_closure(oop c)
 {
     uint64_t ctx;
     uint64_t m;
+    uint64_t r_bytecodes_of;
+    uint64_t b;
+    uint64_t r_follow;
+    uint64_t p;
     uint64_t o;
+    uint64_t r_bytecodes_of_2;
+    uint64_t b_2;
+    uint64_t r_follow_2;
+    uint64_t p_2;
     uint64_t o_2;
+    uint64_t r_literals_of;
+    uint64_t l;
+    uint64_t r_follow_3;
+    uint64_t p_3;
     uint64_t o_3;
+    uint64_t r_literals_of_2;
+    uint64_t l_2;
+    uint64_t r_follow_4;
+    uint64_t p_4;
     uint64_t o_4;
     uint64_t o_5;
     uint64_t o_6;
@@ -8970,10 +10705,22 @@ bool inlinable_closure(oop c)
     int32_t sp;
     uint64_t o_8;
     int64_t n;
+    uint64_t r_bytecodes_of_3;
+    uint64_t b_3;
+    uint64_t r_follow_5;
+    uint64_t p_5;
+    uint64_t r_bytecodes_of_4;
+    uint64_t b_4;
+    uint64_t r_follow_6;
+    uint64_t p_6;
     uint64_t o_9;
     uint8_t *bcs;
     int32_t size;
     int32_t end;
+    uint64_t r_bytecodes_of_5;
+    uint64_t b_5;
+    uint64_t r_follow_7;
+    uint64_t p_7;
     int32_t pc;
     uint8_t op;
     int64_t r_length_of;
@@ -8989,15 +10736,63 @@ bool inlinable_closure(oop c)
     if (!(((m & 7) == 0) && (((int32_t)(((*(uint64_t *)m) >> H_FMT_SHIFT) & H_FMT_MASK) == F_FIXED) && ((uint32_t)*(uint64_t *)m > CM_PRIMITIVE)))) {
         return false;
     }
-    o = *(uint64_t *)(m + 16 + 24);
+    o = ({
+    b = *(uint64_t *)(m + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b = ({
+    p = b;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_bytecodes_of = b;
+    r_bytecodes_of; });
     if (!(((o & 7) == 0) && ({
-    o_2 = *(uint64_t *)(m + 16 + 24);
+    o_2 = ({
+    b_2 = *(uint64_t *)(m + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_2 = ({
+    p_2 = b_2;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)(p_2 + 8)) & FWD_TAG) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_2;
+    r_follow_2; });
+    }
+    r_bytecodes_of_2 = b_2;
+    r_bytecodes_of_2; });
     (int32_t)(((*(uint64_t *)o_2) >> H_FMT_SHIFT) & H_FMT_MASK) >= F_BYTES; }))) {
         return false;
     }
-    o_3 = *(uint64_t *)(m + 16 + 16);
+    o_3 = ({
+    l = *(uint64_t *)(m + 16 + 16);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        l = ({
+    p_3 = l;
+    while (((p_3 & 7) == 0) && (((*(uint64_t *)(p_3 + 8)) & FWD_TAG) != 0)) {
+        p_3 = (*(uint64_t *)(p_3 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_3 = p_3;
+    r_follow_3; });
+    }
+    r_literals_of = l;
+    r_literals_of; });
     if (!(((o_3 & 7) == 0) && ({
-    o_4 = *(uint64_t *)(m + 16 + 16);
+    o_4 = ({
+    l_2 = *(uint64_t *)(m + 16 + 16);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        l_2 = ({
+    p_4 = l_2;
+    while (((p_4 & 7) == 0) && (((*(uint64_t *)(p_4 + 8)) & FWD_TAG) != 0)) {
+        p_4 = (*(uint64_t *)(p_4 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_4 = p_4;
+    r_follow_4; });
+    }
+    r_literals_of_2 = l_2;
+    r_literals_of_2; });
     (int32_t)(((*(uint64_t *)o_4) >> H_FMT_SHIFT) & H_FMT_MASK) <= F_WEAK; }))) {
         return false;
     }
@@ -9011,17 +10806,53 @@ bool inlinable_closure(oop c)
     sp = (int32_t)(((int64_t)o_7) >> 1);
     o_8 = *(uint64_t *)(c + 16 + 16);
     n = ((int64_t)o_8) >> 1;
-    if (!((sp >= 6) && (sp <= (int32_t)byte_size(*(uint64_t *)(m + 16 + 24))))) {
+    if (!((sp >= 6) && (sp <= (int32_t)byte_size(({
+    b_3 = *(uint64_t *)(m + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_3 = ({
+    p_5 = b_3;
+    while (((p_5 & 7) == 0) && (((*(uint64_t *)(p_5 + 8)) & FWD_TAG) != 0)) {
+        p_5 = (*(uint64_t *)(p_5 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_5 = p_5;
+    r_follow_5; });
+    }
+    r_bytecodes_of_3 = b_3;
+    r_bytecodes_of_3; }))))) {
         return false;
     }
-    o_9 = *(uint64_t *)(m + 16 + 24);
+    o_9 = ({
+    b_4 = *(uint64_t *)(m + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_4 = ({
+    p_6 = b_4;
+    while (((p_6 & 7) == 0) && (((*(uint64_t *)(p_6 + 8)) & FWD_TAG) != 0)) {
+        p_6 = (*(uint64_t *)(p_6 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_6 = p_6;
+    r_follow_6; });
+    }
+    r_bytecodes_of_4 = b_4;
+    r_bytecodes_of_4; });
     bcs = (uint8_t *)(o_9 + 16);
     if (!((bcs[sp - 6] == 0x8F) && (bcs[sp - 5] == n))) {
         return false;
     }
     size = (int32_t)((((int64_t)bcs[sp - 2]) << 8) | bcs[sp - 1]);
     end = sp + size;
-    if ((size > OPT_INLINE_SIZE) || (end > (int32_t)byte_size(*(uint64_t *)(m + 16 + 24)))) {
+    if ((size > OPT_INLINE_SIZE) || (end > (int32_t)byte_size(({
+    b_5 = *(uint64_t *)(m + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_5 = ({
+    p_7 = b_5;
+    while (((p_7 & 7) == 0) && (((*(uint64_t *)(p_7 + 8)) & FWD_TAG) != 0)) {
+        p_7 = (*(uint64_t *)(p_7 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_7 = p_7;
+    r_follow_7; });
+    }
+    r_bytecodes_of_5 = b_5;
+    r_bytecodes_of_5; })))) {
         return false;
     }
     pc = sp;
@@ -9117,14 +10948,26 @@ static void inline_body(int32_t c, int32_t d, oop m, int32_t ana, int32_t o, int
     opt_act *ac;
     int32_t pc_2;
     oop m_2;
+    uint64_t r_bytecodes_of;
+    uint64_t b_2;
+    uint64_t r_follow;
+    uint64_t p;
     uint64_t o_2;
     int32_t pc_3;
     oop m_3;
+    uint64_t r_bytecodes_of_2;
+    uint64_t b_3;
+    uint64_t r_follow_2;
+    uint64_t p_2;
     uint64_t o_3;
     int32_t size;
     bool r_alloc_pc_blocks;
     opt_act *ac_2;
     oop m_4;
+    uint64_t r_bytecodes_of_3;
+    uint64_t b_4;
+    uint64_t r_follow_3;
+    uint64_t p_3;
     int32_t n;
     int32_t i;
     int32_t i_2;
@@ -9193,10 +11036,34 @@ static void inline_body(int32_t c, int32_t d, oop m, int32_t ana, int32_t o, int
     ac->startpc = (int32_t)nd->aux;
     pc_2 = (int32_t)nd->aux - 2;
     m_2 = (opt_acts + b)->method;
-    o_2 = *(uint64_t *)(m_2 + 16 + 24);
+    o_2 = ({
+    b_2 = *(uint64_t *)(m_2 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_2 = ({
+    p = b_2;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_bytecodes_of = b_2;
+    r_bytecodes_of; });
     pc_3 = (int32_t)nd->aux - 1;
     m_3 = (opt_acts + b)->method;
-    o_3 = *(uint64_t *)(m_3 + 16 + 24);
+    o_3 = ({
+    b_3 = *(uint64_t *)(m_3 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_3 = ({
+    p_2 = b_3;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)(p_2 + 8)) & FWD_TAG) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_2;
+    r_follow_2; });
+    }
+    r_bytecodes_of_2 = b_3;
+    r_bytecodes_of_2; });
     size = (int32_t)((((int64_t)((uint8_t *)(o_2 + 16))[pc_2]) << 8) | ((uint8_t *)(o_3 + 16))[pc_3]);
     ac->endpc = (int32_t)nd->aux + size;
     ac->closure = c;
@@ -9209,7 +11076,19 @@ static void inline_body(int32_t c, int32_t d, oop m, int32_t ana, int32_t o, int
     if (!({
     ac_2 = opt_acts + b;
     m_4 = ac_2->method;
-    n = (int32_t)byte_size(*(uint64_t *)(m_4 + 16 + 24));
+    n = (int32_t)byte_size(({
+    b_4 = *(uint64_t *)(m_4 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_4 = ({
+    p_3 = b_4;
+    while (((p_3 & 7) == 0) && (((*(uint64_t *)(p_3 + 8)) & FWD_TAG) != 0)) {
+        p_3 = (*(uint64_t *)(p_3 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_3 = p_3;
+    r_follow_3; });
+    }
+    r_bytecodes_of_3 = b_4;
+    r_bytecodes_of_3; }));
     if (ob_pcb_top + n > OPT_PCB_MAX) {
         if ((!ob_bailed) && (getenv("SAMALTAK_OPT_TRACE") != NULL)) {
             fprintf(stderr, "opt: bail at pc %d of act %d\n", opt_cur_pc, opt_cur_act);
@@ -9320,6 +11199,10 @@ static bool inline_foreign_closure(int32_t x, int32_t pc, int32_t a, int32_t r, 
     uint64_t m;
     uint64_t o_2;
     int32_t sp;
+    uint64_t r_bytecodes_of;
+    uint64_t b;
+    uint64_t r_follow;
+    uint64_t p;
     uint64_t o_3;
     uint8_t *bcs;
     int32_t d;
@@ -9344,8 +11227,10 @@ static bool inline_foreign_closure(int32_t x, int32_t pc, int32_t a, int32_t r, 
     int32_t n_8;
     int32_t n_7;
     int32_t outer;
+    int32_t r_load_followed;
     int32_t r_load_field_2;
     int32_t r_add_5;
+    int32_t n_11;
     int32_t n_10;
     int32_t n_9;
     c = foreign_closure_of(x, argc, pc, a);
@@ -9356,7 +11241,19 @@ static bool inline_foreign_closure(int32_t x, int32_t pc, int32_t a, int32_t r, 
     m = *(uint64_t *)(o + 16 + 24);
     o_2 = *(uint64_t *)(c + 16 + 8);
     sp = (int32_t)(((int64_t)o_2) >> 1);
-    o_3 = *(uint64_t *)(m + 16 + 24);
+    o_3 = ({
+    b = *(uint64_t *)(m + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b = ({
+    p = b;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_bytecodes_of = b;
+    r_bytecodes_of; });
     bcs = (uint8_t *)(o_3 + 16);
     d = new_node(O_CLOSURE, R_OOP);
     (opt_nodes + d)->aux = sp;
@@ -9446,14 +11343,18 @@ exit_type_2:;
     ob_foreign_depth = ob_foreign_depth + 1;
     inline_body(g, d, m, analysis_of(m), -2, -1, ({
     n_9 = ({
-    n_10 = new_node(O_LOADFIELD, R_OOP);
-    append(n_10, ob_cur_block);
-    r_add_5 = n_10;
+    n_10 = ({
+    n_11 = new_node(O_LOADFIELD, R_OOP);
+    append(n_11, ob_cur_block);
+    r_add_5 = n_11;
     r_add_5; });
-    (opt_nodes + n_9)->a = outer;
-    (opt_nodes + n_9)->aux = CTX_RECEIVER;
-    r_load_field_2 = n_9;
-    r_load_field_2; }), pc, a, r, argc);
+    (opt_nodes + n_10)->a = outer;
+    (opt_nodes + n_10)->aux = CTX_RECEIVER;
+    r_load_field_2 = n_10;
+    r_load_field_2; });
+    (opt_nodes + n_9)->flags = (opt_nodes + n_9)->flags | NF_FOLLOW;
+    r_load_followed = n_9;
+    r_load_followed; }), pc, a, r, argc);
     ob_foreign_depth = ob_foreign_depth - 1;
     return true;
 }
@@ -9685,6 +11586,10 @@ exit_guard:;
 static void inline_method(uint64_t m, oop cls, int32_t pc, int32_t a, int32_t r, int32_t argc)
 {
     int32_t b;
+    uint64_t r_bytecodes_of;
+    uint64_t b_2;
+    uint64_t r_follow;
+    uint64_t p;
     opt_act *ac;
     int32_t var;
     int32_t i;
@@ -9725,7 +11630,19 @@ static void inline_method(uint64_t m, oop cls, int32_t pc, int32_t a, int32_t r,
         ob_bailed = true;
         return;
     }
-    ob_inlined = ob_inlined + (int32_t)byte_size(*(uint64_t *)(m + 16 + 24));
+    ob_inlined = ob_inlined + (int32_t)byte_size(({
+    b_2 = *(uint64_t *)(m + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_2 = ({
+    p = b_2;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_bytecodes_of = b_2;
+    r_bytecodes_of; }));
     ac = opt_acts + b;
     ac->parent = a;
     ac->send_pc = pc;
@@ -9863,13 +11780,25 @@ static bool inline_primitive(int64_t p, oop cls, int32_t argc, int32_t pc, int32
     opt_node *nd;
     uint64_t o;
     oop r_class_of;
+    uint64_t r_follow;
+    uint64_t p_45;
+    uint64_t o_2;
     oop r_class_of_2;
+    oop r_follow_2;
+    oop p_46;
+    oop o_3;
     oop r_known_class_of_2;
     int32_t n_3;
     opt_node *nd_2;
-    uint64_t o_2;
+    uint64_t o_4;
     oop r_class_of_3;
+    uint64_t r_follow_3;
+    uint64_t p_47;
+    uint64_t o_5;
     oop r_class_of_4;
+    oop r_follow_4;
+    oop p_48;
+    oop o_6;
     int32_t v;
     int32_t var_2;
     int32_t r_add;
@@ -9895,27 +11824,51 @@ static bool inline_primitive(int64_t p, oop cls, int32_t argc, int32_t pc, int32
     oop r_known_class_of_3;
     int32_t n_14;
     opt_node *nd_3;
-    uint64_t o_3;
+    uint64_t o_7;
     oop r_class_of_5;
+    uint64_t r_follow_5;
+    uint64_t p_49;
+    uint64_t o_8;
     oop r_class_of_6;
+    oop r_follow_6;
+    oop p_50;
+    oop o_9;
     oop r_known_class_of_4;
     int32_t n_15;
     opt_node *nd_4;
-    uint64_t o_4;
+    uint64_t o_10;
     oop r_class_of_7;
+    uint64_t r_follow_7;
+    uint64_t p_51;
+    uint64_t o_11;
     oop r_class_of_8;
+    oop r_follow_8;
+    oop p_52;
+    oop o_12;
     oop r_known_class_of_5;
     int32_t n_16;
     opt_node *nd_5;
-    uint64_t o_5;
+    uint64_t o_13;
     oop r_class_of_9;
+    uint64_t r_follow_9;
+    uint64_t p_53;
+    uint64_t o_14;
     oop r_class_of_10;
+    oop r_follow_10;
+    oop p_54;
+    oop o_15;
     oop r_known_class_of_6;
     int32_t n_17;
     opt_node *nd_6;
-    uint64_t o_6;
+    uint64_t o_16;
     oop r_class_of_11;
+    uint64_t r_follow_11;
+    uint64_t p_55;
+    uint64_t o_17;
     oop r_class_of_12;
+    oop r_follow_12;
+    oop p_56;
+    oop o_18;
     int32_t r_binary;
     int32_t r_add_4;
     int32_t n_19;
@@ -9936,9 +11889,9 @@ static bool inline_primitive(int64_t p, oop cls, int32_t argc, int32_t pc, int32
     int32_t n_26;
     int32_t i_2;
     int32_t var_7;
-    uint64_t o_7;
-    uint64_t o_8;
-    uint64_t o_9;
+    uint64_t o_19;
+    uint64_t o_20;
+    uint64_t o_21;
     int32_t v_3;
     int32_t var_8;
     int32_t r_add_8;
@@ -10023,7 +11976,7 @@ static bool inline_primitive(int64_t p, oop cls, int32_t argc, int32_t pc, int32
     int32_t n_57;
     int32_t n_56;
     int32_t n_58;
-    uint64_t o_10;
+    uint64_t o_22;
     int64_t fmt;
     int64_t spec;
     bool r_string_primitive;
@@ -10044,19 +11997,31 @@ static bool inline_primitive(int64_t p, oop cls, int32_t argc, int32_t pc, int32
     oop r_known_class_of_7;
     int32_t n_64;
     opt_node *nd_8;
-    uint64_t o_11;
+    uint64_t o_23;
     oop r_class_of_13;
+    uint64_t r_follow_13;
+    uint64_t p_57;
+    uint64_t o_24;
     oop r_class_of_14;
+    oop r_follow_14;
+    oop p_58;
+    oop o_25;
     oop cls_2;
     bool r_has_bytes;
-    uint64_t o_12;
-    uint64_t o_13;
+    uint64_t o_26;
+    uint64_t o_27;
     oop r_known_class_of_8;
     int32_t n_65;
     opt_node *nd_9;
-    uint64_t o_14;
+    uint64_t o_28;
     oop r_class_of_15;
+    uint64_t r_follow_15;
+    uint64_t p_59;
+    uint64_t o_29;
     oop r_class_of_16;
+    oop r_follow_16;
+    oop p_60;
+    oop o_30;
     int32_t d_4;
     int32_t r_add_24;
     int32_t n_66;
@@ -10104,9 +12069,15 @@ static bool inline_primitive(int64_t p, oop cls, int32_t argc, int32_t pc, int32
     oop r_known_class_of_9;
     int32_t n_83;
     opt_node *nd_10;
-    uint64_t o_15;
+    uint64_t o_31;
     oop r_class_of_17;
+    uint64_t r_follow_17;
+    uint64_t p_61;
+    uint64_t o_32;
     oop r_class_of_18;
+    oop r_follow_18;
+    oop p_62;
+    oop o_33;
     int32_t r_cast;
     int32_t r_add_33;
     int32_t n_85;
@@ -10317,7 +12288,14 @@ exit_prim_kind_of:;
         goto exit_class_of;
     }
     if ((o & 7) == 0) {
-        r_class_of = *(uint64_t *)(o + 8);
+        o_2 = ({
+    p_45 = o;
+    while (((p_45 & 7) == 0) && (((*(uint64_t *)(p_45 + 8)) & FWD_TAG) != 0)) {
+        p_45 = (*(uint64_t *)(p_45 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p_45;
+    r_follow; });
+        r_class_of = *(uint64_t *)(o_2 + 8);
         goto exit_class_of;
     }
     if ((o & 7) == 2) {
@@ -10348,7 +12326,14 @@ exit_class_of:;
         goto exit_class_of_2;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_2 = *(uint64_t *)(nil_oop + 8);
+        o_3 = ({
+    p_46 = nil_oop;
+    while (((p_46 & 7) == 0) && (((*(uint64_t *)(p_46 + 8)) & FWD_TAG) != 0)) {
+        p_46 = (*(uint64_t *)(p_46 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_46;
+    r_follow_2; });
+        r_class_of_2 = *(uint64_t *)(o_3 + 8);
         goto exit_class_of_2;
     }
     if ((nil_oop & 7) == 2) {
@@ -10379,21 +12364,28 @@ exit_known_class_of:;
     n_3 = live_value_of(rcv);
     nd_2 = opt_nodes + n_3;
     if ((int32_t)nd_2->op == O_CONST) {
-        o_2 = (uint64_t)nd_2->aux;
+        o_4 = (uint64_t)nd_2->aux;
         r_known_class_of_2 = ({
-    if ((o_2 & 1) != 0) {
+    if ((o_4 & 1) != 0) {
         r_class_of_3 = cls_smallint;
         goto exit_class_of_3;
     }
-    if ((o_2 & 7) == 0) {
-        r_class_of_3 = *(uint64_t *)(o_2 + 8);
+    if ((o_4 & 7) == 0) {
+        o_5 = ({
+    p_47 = o_4;
+    while (((p_47 & 7) == 0) && (((*(uint64_t *)(p_47 + 8)) & FWD_TAG) != 0)) {
+        p_47 = (*(uint64_t *)(p_47 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_3 = p_47;
+    r_follow_3; });
+        r_class_of_3 = *(uint64_t *)(o_5 + 8);
         goto exit_class_of_3;
     }
-    if ((o_2 & 7) == 2) {
+    if ((o_4 & 7) == 2) {
         r_class_of_3 = cls_char;
         goto exit_class_of_3;
     }
-    if ((o_2 & 7) == 4) {
+    if ((o_4 & 7) == 4) {
         r_class_of_3 = cls_smallfloat;
         goto exit_class_of_3;
     }
@@ -10417,7 +12409,14 @@ exit_class_of_3:;
         goto exit_class_of_4;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_4 = *(uint64_t *)(nil_oop + 8);
+        o_6 = ({
+    p_48 = nil_oop;
+    while (((p_48 & 7) == 0) && (((*(uint64_t *)(p_48 + 8)) & FWD_TAG) != 0)) {
+        p_48 = (*(uint64_t *)(p_48 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_4 = p_48;
+    r_follow_4; });
+        r_class_of_4 = *(uint64_t *)(o_6 + 8);
         goto exit_class_of_4;
     }
     if ((nil_oop & 7) == 2) {
@@ -10499,21 +12498,28 @@ exit_known_class_of_2:;
     n_14 = live_value_of(rcv);
     nd_3 = opt_nodes + n_14;
     if ((int32_t)nd_3->op == O_CONST) {
-        o_3 = (uint64_t)nd_3->aux;
+        o_7 = (uint64_t)nd_3->aux;
         r_known_class_of_3 = ({
-    if ((o_3 & 1) != 0) {
+    if ((o_7 & 1) != 0) {
         r_class_of_5 = cls_smallint;
         goto exit_class_of_5;
     }
-    if ((o_3 & 7) == 0) {
-        r_class_of_5 = *(uint64_t *)(o_3 + 8);
+    if ((o_7 & 7) == 0) {
+        o_8 = ({
+    p_49 = o_7;
+    while (((p_49 & 7) == 0) && (((*(uint64_t *)(p_49 + 8)) & FWD_TAG) != 0)) {
+        p_49 = (*(uint64_t *)(p_49 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_5 = p_49;
+    r_follow_5; });
+        r_class_of_5 = *(uint64_t *)(o_8 + 8);
         goto exit_class_of_5;
     }
-    if ((o_3 & 7) == 2) {
+    if ((o_7 & 7) == 2) {
         r_class_of_5 = cls_char;
         goto exit_class_of_5;
     }
-    if ((o_3 & 7) == 4) {
+    if ((o_7 & 7) == 4) {
         r_class_of_5 = cls_smallfloat;
         goto exit_class_of_5;
     }
@@ -10537,7 +12543,14 @@ exit_class_of_5:;
         goto exit_class_of_6;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_6 = *(uint64_t *)(nil_oop + 8);
+        o_9 = ({
+    p_50 = nil_oop;
+    while (((p_50 & 7) == 0) && (((*(uint64_t *)(p_50 + 8)) & FWD_TAG) != 0)) {
+        p_50 = (*(uint64_t *)(p_50 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_6 = p_50;
+    r_follow_6; });
+        r_class_of_6 = *(uint64_t *)(o_9 + 8);
         goto exit_class_of_6;
     }
     if ((nil_oop & 7) == 2) {
@@ -10567,21 +12580,28 @@ exit_known_class_of_3:;
     n_15 = live_value_of(y);
     nd_4 = opt_nodes + n_15;
     if ((int32_t)nd_4->op == O_CONST) {
-        o_4 = (uint64_t)nd_4->aux;
+        o_10 = (uint64_t)nd_4->aux;
         r_known_class_of_4 = ({
-    if ((o_4 & 1) != 0) {
+    if ((o_10 & 1) != 0) {
         r_class_of_7 = cls_smallint;
         goto exit_class_of_7;
     }
-    if ((o_4 & 7) == 0) {
-        r_class_of_7 = *(uint64_t *)(o_4 + 8);
+    if ((o_10 & 7) == 0) {
+        o_11 = ({
+    p_51 = o_10;
+    while (((p_51 & 7) == 0) && (((*(uint64_t *)(p_51 + 8)) & FWD_TAG) != 0)) {
+        p_51 = (*(uint64_t *)(p_51 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_7 = p_51;
+    r_follow_7; });
+        r_class_of_7 = *(uint64_t *)(o_11 + 8);
         goto exit_class_of_7;
     }
-    if ((o_4 & 7) == 2) {
+    if ((o_10 & 7) == 2) {
         r_class_of_7 = cls_char;
         goto exit_class_of_7;
     }
-    if ((o_4 & 7) == 4) {
+    if ((o_10 & 7) == 4) {
         r_class_of_7 = cls_smallfloat;
         goto exit_class_of_7;
     }
@@ -10605,7 +12625,14 @@ exit_class_of_7:;
         goto exit_class_of_8;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_8 = *(uint64_t *)(nil_oop + 8);
+        o_12 = ({
+    p_52 = nil_oop;
+    while (((p_52 & 7) == 0) && (((*(uint64_t *)(p_52 + 8)) & FWD_TAG) != 0)) {
+        p_52 = (*(uint64_t *)(p_52 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_8 = p_52;
+    r_follow_8; });
+        r_class_of_8 = *(uint64_t *)(o_12 + 8);
         goto exit_class_of_8;
     }
     if ((nil_oop & 7) == 2) {
@@ -10635,21 +12662,28 @@ exit_known_class_of_4:;
     n_16 = live_value_of(rcv);
     nd_5 = opt_nodes + n_16;
     if ((int32_t)nd_5->op == O_CONST) {
-        o_5 = (uint64_t)nd_5->aux;
+        o_13 = (uint64_t)nd_5->aux;
         r_known_class_of_5 = ({
-    if ((o_5 & 1) != 0) {
+    if ((o_13 & 1) != 0) {
         r_class_of_9 = cls_smallint;
         goto exit_class_of_9;
     }
-    if ((o_5 & 7) == 0) {
-        r_class_of_9 = *(uint64_t *)(o_5 + 8);
+    if ((o_13 & 7) == 0) {
+        o_14 = ({
+    p_53 = o_13;
+    while (((p_53 & 7) == 0) && (((*(uint64_t *)(p_53 + 8)) & FWD_TAG) != 0)) {
+        p_53 = (*(uint64_t *)(p_53 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_9 = p_53;
+    r_follow_9; });
+        r_class_of_9 = *(uint64_t *)(o_14 + 8);
         goto exit_class_of_9;
     }
-    if ((o_5 & 7) == 2) {
+    if ((o_13 & 7) == 2) {
         r_class_of_9 = cls_char;
         goto exit_class_of_9;
     }
-    if ((o_5 & 7) == 4) {
+    if ((o_13 & 7) == 4) {
         r_class_of_9 = cls_smallfloat;
         goto exit_class_of_9;
     }
@@ -10673,7 +12707,14 @@ exit_class_of_9:;
         goto exit_class_of_10;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_10 = *(uint64_t *)(nil_oop + 8);
+        o_15 = ({
+    p_54 = nil_oop;
+    while (((p_54 & 7) == 0) && (((*(uint64_t *)(p_54 + 8)) & FWD_TAG) != 0)) {
+        p_54 = (*(uint64_t *)(p_54 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_10 = p_54;
+    r_follow_10; });
+        r_class_of_10 = *(uint64_t *)(o_15 + 8);
         goto exit_class_of_10;
     }
     if ((nil_oop & 7) == 2) {
@@ -10703,21 +12744,28 @@ exit_known_class_of_5:;
     n_17 = live_value_of(y);
     nd_6 = opt_nodes + n_17;
     if ((int32_t)nd_6->op == O_CONST) {
-        o_6 = (uint64_t)nd_6->aux;
+        o_16 = (uint64_t)nd_6->aux;
         r_known_class_of_6 = ({
-    if ((o_6 & 1) != 0) {
+    if ((o_16 & 1) != 0) {
         r_class_of_11 = cls_smallint;
         goto exit_class_of_11;
     }
-    if ((o_6 & 7) == 0) {
-        r_class_of_11 = *(uint64_t *)(o_6 + 8);
+    if ((o_16 & 7) == 0) {
+        o_17 = ({
+    p_55 = o_16;
+    while (((p_55 & 7) == 0) && (((*(uint64_t *)(p_55 + 8)) & FWD_TAG) != 0)) {
+        p_55 = (*(uint64_t *)(p_55 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_11 = p_55;
+    r_follow_11; });
+        r_class_of_11 = *(uint64_t *)(o_17 + 8);
         goto exit_class_of_11;
     }
-    if ((o_6 & 7) == 2) {
+    if ((o_16 & 7) == 2) {
         r_class_of_11 = cls_char;
         goto exit_class_of_11;
     }
-    if ((o_6 & 7) == 4) {
+    if ((o_16 & 7) == 4) {
         r_class_of_11 = cls_smallfloat;
         goto exit_class_of_11;
     }
@@ -10741,7 +12789,14 @@ exit_class_of_11:;
         goto exit_class_of_12;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_12 = *(uint64_t *)(nil_oop + 8);
+        o_18 = ({
+    p_56 = nil_oop;
+    while (((p_56 & 7) == 0) && (((*(uint64_t *)(p_56 + 8)) & FWD_TAG) != 0)) {
+        p_56 = (*(uint64_t *)(p_56 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_12 = p_56;
+    r_follow_12; });
+        r_class_of_12 = *(uint64_t *)(o_18 + 8);
         goto exit_class_of_12;
     }
     if ((nil_oop & 7) == 2) {
@@ -10830,12 +12885,12 @@ exit_compare:;
         var_7 = (opt_acts + a)->var_base + i_2;
         n = live_value_of(opt_builder_read(var_7, ob_cur_block));
         if (((int32_t)(opt_nodes + n)->op == O_CONST) && ({
-    o_7 = (uint64_t)(opt_nodes + n)->aux;
-    ((o_7 & 1) != 0) && ({
-    o_8 = (uint64_t)(opt_nodes + n)->aux;
-    ((((int64_t)o_8) >> 1) >= 0) && ((((int64_t)o_8) >> 1) <= CHAR_VALUE_MAX); }); })) {
-            o_9 = (uint64_t)(opt_nodes + n)->aux;
-            v_3 = constant((((uint64_t)(((int64_t)o_9) >> 1)) << 3) | 2);
+    o_19 = (uint64_t)(opt_nodes + n)->aux;
+    ((o_19 & 1) != 0) && ({
+    o_20 = (uint64_t)(opt_nodes + n)->aux;
+    ((((int64_t)o_20) >> 1) >= 0) && ((((int64_t)o_20) >> 1) <= CHAR_VALUE_MAX); }); })) {
+            o_21 = (uint64_t)(opt_nodes + n)->aux;
+            v_3 = constant((((uint64_t)(((int64_t)o_21) >> 1)) << 3) | 2);
             var_8 = (opt_acts + a)->var_base + r;
             if ((var_8 < OPT_MAX_VARS) && (ob_arg_flags[var_8] == 2)) {
                 n_27 = ({
@@ -11135,8 +13190,8 @@ exit_guard_int_3:;
     exit_int_arith:;
         return true;
     }
-    o_10 = *(uint64_t *)(cls + 16 + 16);
-    fmt = ((int64_t)o_10) >> 1;
+    o_22 = *(uint64_t *)(cls + 16 + 16);
+    fmt = ((int64_t)o_22) >> 1;
     spec = fmt >> 16;
     if ((kind == OPK_STRHASH) || (kind == OPK_STRCMP)) {
         return ({
@@ -11186,21 +13241,28 @@ exit_guard_int_3:;
     n_64 = live_value_of(x);
     nd_8 = opt_nodes + n_64;
     if ((int32_t)nd_8->op == O_CONST) {
-        o_11 = (uint64_t)nd_8->aux;
+        o_23 = (uint64_t)nd_8->aux;
         r_known_class_of_7 = ({
-    if ((o_11 & 1) != 0) {
+    if ((o_23 & 1) != 0) {
         r_class_of_13 = cls_smallint;
         goto exit_class_of_13;
     }
-    if ((o_11 & 7) == 0) {
-        r_class_of_13 = *(uint64_t *)(o_11 + 8);
+    if ((o_23 & 7) == 0) {
+        o_24 = ({
+    p_57 = o_23;
+    while (((p_57 & 7) == 0) && (((*(uint64_t *)(p_57 + 8)) & FWD_TAG) != 0)) {
+        p_57 = (*(uint64_t *)(p_57 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_13 = p_57;
+    r_follow_13; });
+        r_class_of_13 = *(uint64_t *)(o_24 + 8);
         goto exit_class_of_13;
     }
-    if ((o_11 & 7) == 2) {
+    if ((o_23 & 7) == 2) {
         r_class_of_13 = cls_char;
         goto exit_class_of_13;
     }
-    if ((o_11 & 7) == 4) {
+    if ((o_23 & 7) == 4) {
         r_class_of_13 = cls_smallfloat;
         goto exit_class_of_13;
     }
@@ -11224,7 +13286,14 @@ exit_class_of_13:;
         goto exit_class_of_14;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_14 = *(uint64_t *)(nil_oop + 8);
+        o_25 = ({
+    p_58 = nil_oop;
+    while (((p_58 & 7) == 0) && (((*(uint64_t *)(p_58 + 8)) & FWD_TAG) != 0)) {
+        p_58 = (*(uint64_t *)(p_58 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_14 = p_58;
+    r_follow_14; });
+        r_class_of_14 = *(uint64_t *)(o_25 + 8);
         goto exit_class_of_14;
     }
     if ((nil_oop & 7) == 2) {
@@ -11256,34 +13325,41 @@ exit_known_class_of_7:;
         r_has_bytes = false;
         goto exit_has_bytes;
     }
-    o_12 = *(uint64_t *)(cls_2 + 16 + 16);
-    if (!((o_12 & 1) != 0)) {
+    o_26 = *(uint64_t *)(cls_2 + 16 + 16);
+    if (!((o_26 & 1) != 0)) {
         r_has_bytes = false;
         goto exit_has_bytes;
     }
-    o_13 = *(uint64_t *)(cls_2 + 16 + 16);
-    r_has_bytes = (((int64_t)o_13) >> 1 >> 16) >= F_BYTES;
+    o_27 = *(uint64_t *)(cls_2 + 16 + 16);
+    r_has_bytes = (((int64_t)o_27) >> 1 >> 16) >= F_BYTES;
 exit_has_bytes:;
     r_has_bytes; })) {
         if (({
     n_65 = live_value_of(x);
     nd_9 = opt_nodes + n_65;
     if ((int32_t)nd_9->op == O_CONST) {
-        o_14 = (uint64_t)nd_9->aux;
+        o_28 = (uint64_t)nd_9->aux;
         r_known_class_of_8 = ({
-    if ((o_14 & 1) != 0) {
+    if ((o_28 & 1) != 0) {
         r_class_of_15 = cls_smallint;
         goto exit_class_of_15;
     }
-    if ((o_14 & 7) == 0) {
-        r_class_of_15 = *(uint64_t *)(o_14 + 8);
+    if ((o_28 & 7) == 0) {
+        o_29 = ({
+    p_59 = o_28;
+    while (((p_59 & 7) == 0) && (((*(uint64_t *)(p_59 + 8)) & FWD_TAG) != 0)) {
+        p_59 = (*(uint64_t *)(p_59 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_15 = p_59;
+    r_follow_15; });
+        r_class_of_15 = *(uint64_t *)(o_29 + 8);
         goto exit_class_of_15;
     }
-    if ((o_14 & 7) == 2) {
+    if ((o_28 & 7) == 2) {
         r_class_of_15 = cls_char;
         goto exit_class_of_15;
     }
-    if ((o_14 & 7) == 4) {
+    if ((o_28 & 7) == 4) {
         r_class_of_15 = cls_smallfloat;
         goto exit_class_of_15;
     }
@@ -11307,7 +13383,14 @@ exit_class_of_15:;
         goto exit_class_of_16;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_16 = *(uint64_t *)(nil_oop + 8);
+        o_30 = ({
+    p_60 = nil_oop;
+    while (((p_60 & 7) == 0) && (((*(uint64_t *)(p_60 + 8)) & FWD_TAG) != 0)) {
+        p_60 = (*(uint64_t *)(p_60 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_16 = p_60;
+    r_follow_16; });
+        r_class_of_16 = *(uint64_t *)(o_30 + 8);
         goto exit_class_of_16;
     }
     if ((nil_oop & 7) == 2) {
@@ -11519,21 +13602,28 @@ exit_guard_int_5:;
     n_83 = live_value_of(val);
     nd_10 = opt_nodes + n_83;
     if ((int32_t)nd_10->op == O_CONST) {
-        o_15 = (uint64_t)nd_10->aux;
+        o_31 = (uint64_t)nd_10->aux;
         r_known_class_of_9 = ({
-    if ((o_15 & 1) != 0) {
+    if ((o_31 & 1) != 0) {
         r_class_of_17 = cls_smallint;
         goto exit_class_of_17;
     }
-    if ((o_15 & 7) == 0) {
-        r_class_of_17 = *(uint64_t *)(o_15 + 8);
+    if ((o_31 & 7) == 0) {
+        o_32 = ({
+    p_61 = o_31;
+    while (((p_61 & 7) == 0) && (((*(uint64_t *)(p_61 + 8)) & FWD_TAG) != 0)) {
+        p_61 = (*(uint64_t *)(p_61 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_17 = p_61;
+    r_follow_17; });
+        r_class_of_17 = *(uint64_t *)(o_32 + 8);
         goto exit_class_of_17;
     }
-    if ((o_15 & 7) == 2) {
+    if ((o_31 & 7) == 2) {
         r_class_of_17 = cls_char;
         goto exit_class_of_17;
     }
-    if ((o_15 & 7) == 4) {
+    if ((o_31 & 7) == 4) {
         r_class_of_17 = cls_smallfloat;
         goto exit_class_of_17;
     }
@@ -11557,7 +13647,14 @@ exit_class_of_17:;
         goto exit_class_of_18;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_18 = *(uint64_t *)(nil_oop + 8);
+        o_33 = ({
+    p_62 = nil_oop;
+    while (((p_62 & 7) == 0) && (((*(uint64_t *)(p_62 + 8)) & FWD_TAG) != 0)) {
+        p_62 = (*(uint64_t *)(p_62 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_18 = p_62;
+    r_follow_18; });
+        r_class_of_18 = *(uint64_t *)(o_33 + 8);
         goto exit_class_of_18;
     }
     if ((nil_oop & 7) == 2) {
@@ -11639,6 +13736,7 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     bool r_send;
     uint64_t m;
     bool r_send_resolved;
+    bool r_note_dependency;
     int32_t i;
     int32_t var_2;
     int32_t r_add;
@@ -11707,6 +13805,9 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int64_t kind_2;
     uint64_t inst;
     oop r_class_of;
+    uint64_t r_follow;
+    uint64_t p_49;
+    uint64_t o_3;
     uint64_t fo;
     int64_t spec;
     int64_t isize;
@@ -11722,7 +13823,11 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int32_t var_4;
     int32_t v;
     oop m_2;
-    uint64_t o_3;
+    uint64_t r_bytecodes_of;
+    uint64_t b;
+    uint64_t r_follow_2;
+    uint64_t p_50;
+    uint64_t o_4;
     uint8_t op;
     int64_t r_length_of;
     int32_t var_5;
@@ -11732,11 +13837,9 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int32_t n_12;
     int32_t n_7;
     int32_t r_method_primitive_4;
-    uint64_t p_49;
-    int32_t p_50;
+    uint64_t p_51;
+    int32_t p_52;
     int64_t r_prim_kind_of_2;
-    int64_t p_51;
-    int64_t p_52;
     int64_t p_53;
     int64_t p_54;
     int64_t p_55;
@@ -11778,11 +13881,13 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int64_t p_91;
     int64_t p_92;
     int64_t p_93;
+    int64_t p_94;
+    int64_t p_95;
     bool r_block_call;
     int64_t k_2;
-    oop o_4;
     oop o_5;
     oop o_6;
+    oop o_7;
     int32_t r_add_4;
     int32_t n_15;
     int32_t n_14;
@@ -11793,7 +13898,11 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int32_t var_6;
     int32_t v_2;
     oop m_3;
-    uint64_t o_7;
+    uint64_t r_bytecodes_of_2;
+    uint64_t b_2;
+    uint64_t r_follow_3;
+    uint64_t p_96;
+    uint64_t o_8;
     uint8_t op_2;
     int64_t r_length_of_2;
     int32_t var_7;
@@ -11812,7 +13921,11 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int32_t var_8;
     int32_t v_3;
     oop m_4;
-    uint64_t o_8;
+    uint64_t r_bytecodes_of_3;
+    uint64_t b_3;
+    uint64_t r_follow_4;
+    uint64_t p_97;
+    uint64_t o_9;
     uint8_t op_3;
     int64_t r_length_of_3;
     int32_t var_9;
@@ -11823,13 +13936,9 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int32_t n_13;
     bool r_replace;
     int32_t r_method_primitive_5;
-    uint64_t p_94;
-    int32_t p_95;
+    uint64_t p_98;
+    int32_t p_99;
     int64_t r_prim_kind_of_3;
-    int64_t p_96;
-    int64_t p_97;
-    int64_t p_98;
-    int64_t p_99;
     int64_t p_100;
     int64_t p_101;
     int64_t p_102;
@@ -11869,6 +13978,10 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int64_t p_136;
     int64_t p_137;
     int64_t p_138;
+    int64_t p_139;
+    int64_t p_140;
+    int64_t p_141;
+    int64_t p_142;
     uint64_t fo_2;
     int64_t spec_2;
     int64_t fl_2;
@@ -11885,7 +13998,11 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int32_t var_10;
     int32_t v_4;
     oop m_5;
-    uint64_t o_9;
+    uint64_t r_bytecodes_of_4;
+    uint64_t b_4;
+    uint64_t r_follow_5;
+    uint64_t p_143;
+    uint64_t o_10;
     uint8_t op_4;
     int64_t r_length_of_4;
     int32_t var_11;
@@ -11896,9 +14013,9 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int32_t n_25;
     int32_t n_24;
     int32_t r_method_primitive_6;
-    uint64_t p_139;
+    uint64_t p_144;
     int32_t r_method_primitive_7;
-    uint64_t p_140;
+    uint64_t p_145;
     int kind_4;
     int32_t r_call_selector_4;
     int32_t r_add_10;
@@ -11911,7 +14028,11 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int32_t var_12;
     int32_t v_5;
     oop m_6;
-    uint64_t o_10;
+    uint64_t r_bytecodes_of_5;
+    uint64_t b_5;
+    uint64_t r_follow_6;
+    uint64_t p_146;
+    uint64_t o_11;
     uint8_t op_5;
     int64_t r_length_of_5;
     int32_t var_13;
@@ -11923,9 +14044,15 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     oop r_known_class_of;
     int32_t n_37;
     opt_node *nd_2;
-    uint64_t o_11;
+    uint64_t o_12;
     oop r_class_of_2;
+    uint64_t r_follow_7;
+    uint64_t p_147;
+    uint64_t o_13;
     oop r_class_of_3;
+    oop r_follow_8;
+    oop p_148;
+    oop o_14;
     feedback_site *site;
     int i_18;
     uint32_t fl;
@@ -11958,27 +14085,51 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     oop r_known_class_of_2;
     int32_t n_42;
     opt_node *nd_3;
-    uint64_t o_12;
+    uint64_t o_15;
     oop r_class_of_4;
+    uint64_t r_follow_9;
+    uint64_t p_149;
+    uint64_t o_16;
     oop r_class_of_5;
+    oop r_follow_10;
+    oop p_150;
+    oop o_17;
     oop r_known_class_of_3;
     int32_t n_43;
     opt_node *nd_4;
-    uint64_t o_13;
+    uint64_t o_18;
     oop r_class_of_6;
+    uint64_t r_follow_11;
+    uint64_t p_151;
+    uint64_t o_19;
     oop r_class_of_7;
+    oop r_follow_12;
+    oop p_152;
+    oop o_20;
     oop r_known_class_of_4;
     int32_t n_44;
     opt_node *nd_5;
-    uint64_t o_14;
+    uint64_t o_21;
     oop r_class_of_8;
+    uint64_t r_follow_13;
+    uint64_t p_153;
+    uint64_t o_22;
     oop r_class_of_9;
+    oop r_follow_14;
+    oop p_154;
+    oop o_23;
     oop r_known_class_of_5;
     int32_t n_45;
     opt_node *nd_6;
-    uint64_t o_15;
+    uint64_t o_24;
     oop r_class_of_10;
+    uint64_t r_follow_15;
+    uint64_t p_155;
+    uint64_t o_25;
     oop r_class_of_11;
+    oop r_follow_16;
+    oop p_156;
+    oop o_26;
     int32_t r_binary;
     int32_t r_add_13;
     int32_t n_47;
@@ -12005,6 +14156,7 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     bool r_send_2;
     uint64_t m_9;
     bool r_send_resolved_2;
+    bool r_note_dependency_2;
     int32_t i_24;
     int32_t var_15;
     int32_t r_add_18;
@@ -12015,34 +14167,18 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int32_t n_59;
     uint64_t r_performed_at_2;
     int32_t r_method_primitive_8;
-    uint64_t p_142;
+    uint64_t p_158;
     int32_t r_method_primitive_9;
-    uint64_t p_143;
+    uint64_t p_159;
     int32_t var_16;
     int32_t n_60;
     opt_node *nd_7;
-    uint64_t p_141;
+    uint64_t p_157;
     bool r_allocate_2;
     int32_t r_method_primitive_10;
-    uint64_t p_144;
-    int32_t p_145;
+    uint64_t p_160;
+    int32_t p_161;
     int64_t r_prim_kind_of_4;
-    int64_t p_146;
-    int64_t p_147;
-    int64_t p_148;
-    int64_t p_149;
-    int64_t p_150;
-    int64_t p_151;
-    int64_t p_152;
-    int64_t p_153;
-    int64_t p_154;
-    int64_t p_155;
-    int64_t p_156;
-    int64_t p_157;
-    int64_t p_158;
-    int64_t p_159;
-    int64_t p_160;
-    int64_t p_161;
     int64_t p_162;
     int64_t p_163;
     int64_t p_164;
@@ -12070,9 +14206,28 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int64_t p_186;
     int64_t p_187;
     int64_t p_188;
+    int64_t p_189;
+    int64_t p_190;
+    int64_t p_191;
+    int64_t p_192;
+    int64_t p_193;
+    int64_t p_194;
+    int64_t p_195;
+    int64_t p_196;
+    int64_t p_197;
+    int64_t p_198;
+    int64_t p_199;
+    int64_t p_200;
+    int64_t p_201;
+    int64_t p_202;
+    int64_t p_203;
+    int64_t p_204;
     int64_t kind_5;
     uint64_t inst_2;
     oop r_class_of_12;
+    uint64_t r_follow_17;
+    uint64_t p_205;
+    uint64_t o_27;
     uint64_t fo_3;
     int64_t spec_3;
     int64_t isize_2;
@@ -12088,7 +14243,11 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int32_t var_17;
     int32_t v_6;
     oop m_10;
-    uint64_t o_16;
+    uint64_t r_bytecodes_of_6;
+    uint64_t b_6;
+    uint64_t r_follow_18;
+    uint64_t p_206;
+    uint64_t o_28;
     uint8_t op_6;
     int64_t r_length_of_6;
     int32_t var_18;
@@ -12098,27 +14257,9 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int32_t n_66;
     int32_t n_61;
     int32_t r_method_primitive_11;
-    uint64_t p_189;
-    int32_t p_190;
+    uint64_t p_207;
+    int32_t p_208;
     int64_t r_prim_kind_of_5;
-    int64_t p_191;
-    int64_t p_192;
-    int64_t p_193;
-    int64_t p_194;
-    int64_t p_195;
-    int64_t p_196;
-    int64_t p_197;
-    int64_t p_198;
-    int64_t p_199;
-    int64_t p_200;
-    int64_t p_201;
-    int64_t p_202;
-    int64_t p_203;
-    int64_t p_204;
-    int64_t p_205;
-    int64_t p_206;
-    int64_t p_207;
-    int64_t p_208;
     int64_t p_209;
     int64_t p_210;
     int64_t p_211;
@@ -12144,11 +14285,29 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int64_t p_231;
     int64_t p_232;
     int64_t p_233;
+    int64_t p_234;
+    int64_t p_235;
+    int64_t p_236;
+    int64_t p_237;
+    int64_t p_238;
+    int64_t p_239;
+    int64_t p_240;
+    int64_t p_241;
+    int64_t p_242;
+    int64_t p_243;
+    int64_t p_244;
+    int64_t p_245;
+    int64_t p_246;
+    int64_t p_247;
+    int64_t p_248;
+    int64_t p_249;
+    int64_t p_250;
+    int64_t p_251;
     bool r_block_call_2;
     int64_t k_3;
-    oop o_17;
-    oop o_18;
-    oop o_19;
+    oop o_29;
+    oop o_30;
+    oop o_31;
     int32_t r_add_21;
     int32_t n_69;
     int32_t n_68;
@@ -12159,7 +14318,11 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int32_t var_19;
     int32_t v_7;
     oop m_11;
-    uint64_t o_20;
+    uint64_t r_bytecodes_of_7;
+    uint64_t b_7;
+    uint64_t r_follow_19;
+    uint64_t p_252;
+    uint64_t o_32;
     uint8_t op_7;
     int64_t r_length_of_7;
     int32_t var_20;
@@ -12178,7 +14341,11 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int32_t var_21;
     int32_t v_8;
     oop m_12;
-    uint64_t o_21;
+    uint64_t r_bytecodes_of_8;
+    uint64_t b_8;
+    uint64_t r_follow_20;
+    uint64_t p_253;
+    uint64_t o_33;
     uint8_t op_8;
     int64_t r_length_of_8;
     int32_t var_22;
@@ -12189,29 +14356,9 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int32_t n_67;
     bool r_replace_2;
     int32_t r_method_primitive_12;
-    uint64_t p_234;
-    int32_t p_235;
+    uint64_t p_254;
+    int32_t p_255;
     int64_t r_prim_kind_of_6;
-    int64_t p_236;
-    int64_t p_237;
-    int64_t p_238;
-    int64_t p_239;
-    int64_t p_240;
-    int64_t p_241;
-    int64_t p_242;
-    int64_t p_243;
-    int64_t p_244;
-    int64_t p_245;
-    int64_t p_246;
-    int64_t p_247;
-    int64_t p_248;
-    int64_t p_249;
-    int64_t p_250;
-    int64_t p_251;
-    int64_t p_252;
-    int64_t p_253;
-    int64_t p_254;
-    int64_t p_255;
     int64_t p_256;
     int64_t p_257;
     int64_t p_258;
@@ -12235,6 +14382,26 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int64_t p_276;
     int64_t p_277;
     int64_t p_278;
+    int64_t p_279;
+    int64_t p_280;
+    int64_t p_281;
+    int64_t p_282;
+    int64_t p_283;
+    int64_t p_284;
+    int64_t p_285;
+    int64_t p_286;
+    int64_t p_287;
+    int64_t p_288;
+    int64_t p_289;
+    int64_t p_290;
+    int64_t p_291;
+    int64_t p_292;
+    int64_t p_293;
+    int64_t p_294;
+    int64_t p_295;
+    int64_t p_296;
+    int64_t p_297;
+    int64_t p_298;
     uint64_t fo_4;
     int64_t spec_4;
     int64_t fl_3;
@@ -12251,7 +14418,11 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int32_t var_23;
     int32_t v_9;
     oop m_13;
-    uint64_t o_22;
+    uint64_t r_bytecodes_of_9;
+    uint64_t b_9;
+    uint64_t r_follow_21;
+    uint64_t p_299;
+    uint64_t o_34;
     uint8_t op_9;
     int64_t r_length_of_9;
     int32_t var_24;
@@ -12262,9 +14433,9 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int32_t n_79;
     int32_t n_78;
     int32_t r_method_primitive_13;
-    uint64_t p_279;
+    uint64_t p_300;
     int32_t r_method_primitive_14;
-    uint64_t p_280;
+    uint64_t p_301;
     int kind_7;
     int32_t r_call_selector_8;
     int32_t r_add_27;
@@ -12277,7 +14448,11 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int32_t var_25;
     int32_t v_10;
     oop m_14;
-    uint64_t o_23;
+    uint64_t r_bytecodes_of_10;
+    uint64_t b_10;
+    uint64_t r_follow_22;
+    uint64_t p_302;
+    uint64_t o_35;
     uint8_t op_10;
     int64_t r_length_of_10;
     int32_t var_26;
@@ -12296,7 +14471,11 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int32_t var_27;
     int32_t v_11;
     oop m_15;
-    uint64_t o_24;
+    uint64_t r_bytecodes_of_11;
+    uint64_t b_11;
+    uint64_t r_follow_23;
+    uint64_t p_303;
+    uint64_t o_36;
     uint8_t op_11;
     int64_t r_length_of_11;
     int32_t var_28;
@@ -12314,7 +14493,11 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
     int32_t var_29;
     int32_t v_12;
     oop m_16;
-    uint64_t o_25;
+    uint64_t r_bytecodes_of_12;
+    uint64_t b_12;
+    uint64_t r_follow_24;
+    uint64_t p_304;
+    uint64_t o_37;
     uint8_t op_12;
     int64_t r_length_of_12;
     int32_t var_30;
@@ -12342,17 +14525,32 @@ static bool inline_send(uint64_t sel, int32_t argc, int32_t kind, int32_t k, int
         goto exit_send;
     }
     r_send = ({
+    if (!({
     for (i = 0; i <= ob_dep_count - 1; i++) {
         if (ob_deps[i] == sel) {
+            r_note_dependency = true;
             goto exit_note_dependency;
         }
     }
     if (ob_dep_count >= OPT_MAX_DEPS) {
+        r_note_dependency = false;
         goto exit_note_dependency;
     }
     ob_deps[ob_dep_count] = sel;
     ob_dep_count = ob_dep_count + 1;
+    r_note_dependency = true;
 exit_note_dependency:;
+    r_note_dependency; })) {
+        if ((!ob_bailed) && (getenv("SAMALTAK_OPT_TRACE") != NULL)) {
+            fprintf(stderr, "opt: bail at pc %d of act %d\n", opt_cur_pc, opt_cur_act);
+        }
+        if ((!ob_bailed) && ((ob_foreign_depth > 0) && (ob_no_foreign_count < 8))) {
+            ob_no_foreign_m[ob_no_foreign_count] = ob_foreign_m[ob_foreign_depth - 1];
+            ob_no_foreign_s[ob_no_foreign_count] = ob_foreign_s[ob_foreign_depth - 1];
+            ob_no_foreign_count = ob_no_foreign_count + 1;
+        }
+        ob_bailed = true;
+    }
     var_2 = (opt_acts + a)->var_base + r;
     if ((var_2 < OPT_MAX_VARS) && (ob_arg_flags[var_2] == 2)) {
         n_2 = ({
@@ -12602,7 +14800,14 @@ exit_prim_kind_of:;
         goto exit_class_of;
     }
     if ((inst & 7) == 0) {
-        r_class_of = *(uint64_t *)(inst + 8);
+        o_3 = ({
+    p_49 = inst;
+    while (((p_49 & 7) == 0) && (((*(uint64_t *)(p_49 + 8)) & FWD_TAG) != 0)) {
+        p_49 = (*(uint64_t *)(p_49 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p_49;
+    r_follow; });
+        r_class_of = *(uint64_t *)(o_3 + 8);
         goto exit_class_of;
     }
     if ((inst & 7) == 2) {
@@ -12667,8 +14872,20 @@ exit_class_of:;
         (opt_nodes + n_8)->aux2 = (opt_nodes + n_8)->aux2 | SI_PERFORMED;
     }
     m_2 = (opt_acts + a)->method;
-    o_3 = *(uint64_t *)(m_2 + 16 + 24);
-    op = ((uint8_t *)(o_3 + 16))[pc];
+    o_4 = ({
+    b = *(uint64_t *)(m_2 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b = ({
+    p_50 = b;
+    while (((p_50 & 7) == 0) && (((*(uint64_t *)(p_50 + 8)) & FWD_TAG) != 0)) {
+        p_50 = (*(uint64_t *)(p_50 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_50;
+    r_follow_2; });
+    }
+    r_bytecodes_of = b;
+    r_bytecodes_of; });
+    op = ((uint8_t *)(o_4 + 16))[pc];
     (opt_nodes + n_8)->state = state_act(a, (int32_t)(pc + ({
     if (op < 0x68) {
         r_length_of = 1;
@@ -12756,206 +14973,206 @@ exit_allocate:;
         goto exit_send_resolved;
     }
     if ((cls == cls_block) && (((jit_flags & JIT_FLAG_CALLS) != 0) && ({
-    p_50 = ({
-    p_49 = *(uint64_t *)(m + 16 + 56);
-    r_method_primitive_4 = (p_49 & 1) != 0 ? (int32_t)((((int64_t)p_49) >> 1) & CM_PRIM_MASK) : 0;
+    p_52 = ({
+    p_51 = *(uint64_t *)(m + 16 + 56);
+    r_method_primitive_4 = (p_51 & 1) != 0 ? (int32_t)((((int64_t)p_51) >> 1) & CM_PRIM_MASK) : 0;
     r_method_primitive_4; });
     ({
     if (!ob_prims_known) {
         ob_prims_known = true;
         memset(ob_prim_kinds, 0, OPT_MAX_PRIM);
-        p_51 = primitive_number_named("at");
-        if ((p_51 > 0) && (p_51 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_51] = 1U;
-        }
-        p_52 = primitive_number_named("atPut");
-        if ((p_52 > 0) && (p_52 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_52] = 2U;
-        }
-        p_53 = primitive_number_named("basicSize");
+        p_53 = primitive_number_named("at");
         if ((p_53 > 0) && (p_53 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_53] = 3U;
+            ob_prim_kinds[p_53] = 1U;
         }
-        p_54 = primitive_number_named("stringAt");
+        p_54 = primitive_number_named("atPut");
         if ((p_54 > 0) && (p_54 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_54] = 4U;
+            ob_prim_kinds[p_54] = 2U;
         }
-        p_55 = primitive_number_named("stringAtPut");
+        p_55 = primitive_number_named("basicSize");
         if ((p_55 > 0) && (p_55 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_55] = 5U;
+            ob_prim_kinds[p_55] = 3U;
         }
-        p_56 = primitive_number_named("class");
+        p_56 = primitive_number_named("stringAt");
         if ((p_56 > 0) && (p_56 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_56] = 6U;
+            ob_prim_kinds[p_56] = 4U;
         }
-        p_57 = primitive_number_named("identical");
+        p_57 = primitive_number_named("stringAtPut");
         if ((p_57 > 0) && (p_57 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_57] = 7U;
+            ob_prim_kinds[p_57] = 5U;
         }
-        p_58 = primitive_number_named("intAdd");
+        p_58 = primitive_number_named("class");
         if ((p_58 > 0) && (p_58 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_58] = 32U;
+            ob_prim_kinds[p_58] = 6U;
         }
-        p_59 = primitive_number_named("intSub");
+        p_59 = primitive_number_named("identical");
         if ((p_59 > 0) && (p_59 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_59] = 33U;
+            ob_prim_kinds[p_59] = 7U;
         }
-        p_60 = primitive_number_named("intLess");
+        p_60 = primitive_number_named("intAdd");
         if ((p_60 > 0) && (p_60 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_60] = 34U;
+            ob_prim_kinds[p_60] = 32U;
         }
-        p_61 = primitive_number_named("intGreater");
+        p_61 = primitive_number_named("intSub");
         if ((p_61 > 0) && (p_61 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_61] = 35U;
+            ob_prim_kinds[p_61] = 33U;
         }
-        p_62 = primitive_number_named("intLessEq");
+        p_62 = primitive_number_named("intLess");
         if ((p_62 > 0) && (p_62 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_62] = 36U;
+            ob_prim_kinds[p_62] = 34U;
         }
-        p_63 = primitive_number_named("intGreaterEq");
+        p_63 = primitive_number_named("intGreater");
         if ((p_63 > 0) && (p_63 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_63] = 37U;
+            ob_prim_kinds[p_63] = 35U;
         }
-        p_64 = primitive_number_named("intEq");
+        p_64 = primitive_number_named("intLessEq");
         if ((p_64 > 0) && (p_64 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_64] = 38U;
+            ob_prim_kinds[p_64] = 36U;
         }
-        p_65 = primitive_number_named("intNotEq");
+        p_65 = primitive_number_named("intGreaterEq");
         if ((p_65 > 0) && (p_65 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_65] = 39U;
+            ob_prim_kinds[p_65] = 37U;
         }
-        p_66 = primitive_number_named("intMul");
+        p_66 = primitive_number_named("intEq");
         if ((p_66 > 0) && (p_66 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_66] = 40U;
+            ob_prim_kinds[p_66] = 38U;
         }
-        p_67 = primitive_number_named("intBitAnd");
+        p_67 = primitive_number_named("intNotEq");
         if ((p_67 > 0) && (p_67 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_67] = 46U;
+            ob_prim_kinds[p_67] = 39U;
         }
-        p_68 = primitive_number_named("intBitOr");
+        p_68 = primitive_number_named("intMul");
         if ((p_68 > 0) && (p_68 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_68] = 47U;
+            ob_prim_kinds[p_68] = 40U;
         }
-        p_69 = primitive_number_named("intMod");
+        p_69 = primitive_number_named("intBitAnd");
         if ((p_69 > 0) && (p_69 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_69] = 42U;
+            ob_prim_kinds[p_69] = 46U;
         }
-        p_70 = primitive_number_named("intBitXor");
+        p_70 = primitive_number_named("intBitOr");
         if ((p_70 > 0) && (p_70 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_70] = 43U;
+            ob_prim_kinds[p_70] = 47U;
         }
-        p_71 = primitive_number_named("intBitShift");
+        p_71 = primitive_number_named("intMod");
         if ((p_71 > 0) && (p_71 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_71] = 44U;
+            ob_prim_kinds[p_71] = 42U;
         }
-        p_72 = primitive_number_named("intFloorDiv");
+        p_72 = primitive_number_named("intBitXor");
         if ((p_72 > 0) && (p_72 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_72] = 45U;
+            ob_prim_kinds[p_72] = 43U;
         }
-        p_73 = primitive_number_named("intQuo");
+        p_73 = primitive_number_named("intBitShift");
         if ((p_73 > 0) && (p_73 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_73] = 48U;
+            ob_prim_kinds[p_73] = 44U;
         }
-        p_74 = primitive_number_named("intRem");
+        p_74 = primitive_number_named("intFloorDiv");
         if ((p_74 > 0) && (p_74 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_74] = 49U;
+            ob_prim_kinds[p_74] = 45U;
         }
-        p_75 = primitive_number_named("charValue");
+        p_75 = primitive_number_named("intQuo");
         if ((p_75 > 0) && (p_75 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_75] = 12U;
+            ob_prim_kinds[p_75] = 48U;
         }
-        p_76 = primitive_number_named("charFromValue");
+        p_76 = primitive_number_named("intRem");
         if ((p_76 > 0) && (p_76 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_76] = 13U;
+            ob_prim_kinds[p_76] = 49U;
         }
-        p_77 = primitive_number_named("floatAdd");
+        p_77 = primitive_number_named("charValue");
         if ((p_77 > 0) && (p_77 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_77] = 64U;
+            ob_prim_kinds[p_77] = 12U;
         }
-        p_78 = primitive_number_named("floatSub");
+        p_78 = primitive_number_named("charFromValue");
         if ((p_78 > 0) && (p_78 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_78] = 65U;
+            ob_prim_kinds[p_78] = 13U;
         }
-        p_79 = primitive_number_named("floatLess");
+        p_79 = primitive_number_named("floatAdd");
         if ((p_79 > 0) && (p_79 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_79] = 66U;
+            ob_prim_kinds[p_79] = 64U;
         }
-        p_80 = primitive_number_named("floatGreater");
+        p_80 = primitive_number_named("floatSub");
         if ((p_80 > 0) && (p_80 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_80] = 67U;
+            ob_prim_kinds[p_80] = 65U;
         }
-        p_81 = primitive_number_named("floatLessEq");
+        p_81 = primitive_number_named("floatLess");
         if ((p_81 > 0) && (p_81 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_81] = 68U;
+            ob_prim_kinds[p_81] = 66U;
         }
-        p_82 = primitive_number_named("floatGreaterEq");
+        p_82 = primitive_number_named("floatGreater");
         if ((p_82 > 0) && (p_82 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_82] = 69U;
+            ob_prim_kinds[p_82] = 67U;
         }
-        p_83 = primitive_number_named("floatEq");
+        p_83 = primitive_number_named("floatLessEq");
         if ((p_83 > 0) && (p_83 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_83] = 70U;
+            ob_prim_kinds[p_83] = 68U;
         }
-        p_84 = primitive_number_named("floatNotEq");
+        p_84 = primitive_number_named("floatGreaterEq");
         if ((p_84 > 0) && (p_84 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_84] = 71U;
+            ob_prim_kinds[p_84] = 69U;
         }
-        p_85 = primitive_number_named("floatMul");
+        p_85 = primitive_number_named("floatEq");
         if ((p_85 > 0) && (p_85 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_85] = 72U;
+            ob_prim_kinds[p_85] = 70U;
         }
-        p_86 = primitive_number_named("floatDiv");
+        p_86 = primitive_number_named("floatNotEq");
         if ((p_86 > 0) && (p_86 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_86] = 73U;
+            ob_prim_kinds[p_86] = 71U;
         }
-        p_87 = primitive_number_named("floatSqrt");
+        p_87 = primitive_number_named("floatMul");
         if ((p_87 > 0) && (p_87 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_87] = 8U;
+            ob_prim_kinds[p_87] = 72U;
         }
-        p_88 = primitive_number_named("basicNew");
+        p_88 = primitive_number_named("floatDiv");
         if ((p_88 > 0) && (p_88 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_88] = 9U;
+            ob_prim_kinds[p_88] = 73U;
         }
-        p_89 = primitive_number_named("basicNew:");
+        p_89 = primitive_number_named("floatSqrt");
         if ((p_89 > 0) && (p_89 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_89] = 10U;
+            ob_prim_kinds[p_89] = 8U;
         }
-        p_90 = primitive_number_named("closureValue");
+        p_90 = primitive_number_named("basicNew");
         if ((p_90 > 0) && (p_90 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_90] = 11U;
+            ob_prim_kinds[p_90] = 9U;
         }
-        p_91 = primitive_number_named("replaceFromToWithStartingAt");
+        p_91 = primitive_number_named("basicNew:");
         if ((p_91 > 0) && (p_91 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_91] = 14U;
+            ob_prim_kinds[p_91] = 10U;
         }
-        p_92 = primitive_number_named("stringHash");
+        p_92 = primitive_number_named("closureValue");
         if ((p_92 > 0) && (p_92 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_92] = 15U;
+            ob_prim_kinds[p_92] = 11U;
         }
-        p_93 = primitive_number_named("stringCompare");
+        p_93 = primitive_number_named("replaceFromToWithStartingAt");
         if ((p_93 > 0) && (p_93 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_93] = 16U;
+            ob_prim_kinds[p_93] = 14U;
+        }
+        p_94 = primitive_number_named("stringHash");
+        if ((p_94 > 0) && (p_94 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_94] = 15U;
+        }
+        p_95 = primitive_number_named("stringCompare");
+        if ((p_95 > 0) && (p_95 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_95] = 16U;
         }
     }
-    if ((p_50 <= 0) || (p_50 >= OPT_MAX_PRIM)) {
+    if ((p_52 <= 0) || (p_52 >= OPT_MAX_PRIM)) {
         r_prim_kind_of_2 = 0;
         goto exit_prim_kind_of_2;
     }
-    r_prim_kind_of_2 = (int32_t)ob_prim_kinds[p_50];
+    r_prim_kind_of_2 = (int32_t)ob_prim_kinds[p_52];
 exit_prim_kind_of_2:;
     r_prim_kind_of_2; }) == OPK_CLOSURE; }))) {
         r_send_resolved = ({
     k_2 = -1;
-    o_4 = object_memory_special(SO_SPECIAL_SELECTORS);
-    if (*(uint64_t *)(o_4 + 16 + 168) == sel) {
+    o_5 = object_memory_special(SO_SPECIAL_SELECTORS);
+    if (*(uint64_t *)(o_5 + 16 + 168) == sel) {
         k_2 = 21;
     }
-    o_5 = object_memory_special(SO_SPECIAL_SELECTORS);
-    if (*(uint64_t *)(o_5 + 16 + 176) == sel) {
+    o_6 = object_memory_special(SO_SPECIAL_SELECTORS);
+    if (*(uint64_t *)(o_6 + 16 + 176) == sel) {
         k_2 = 22;
     }
-    o_6 = object_memory_special(SO_SPECIAL_SELECTORS);
-    if (*(uint64_t *)(o_6 + 16 + 240) == sel) {
+    o_7 = object_memory_special(SO_SPECIAL_SELECTORS);
+    if (*(uint64_t *)(o_7 + 16 + 240) == sel) {
         k_2 = 30;
     }
     if (k_2 < 0) {
@@ -12986,8 +15203,20 @@ exit_prim_kind_of_2:;
             (opt_nodes + n_14)->aux2 = (opt_nodes + n_14)->aux2 | SI_PERFORMED;
         }
         m_3 = (opt_acts + a)->method;
-        o_7 = *(uint64_t *)(m_3 + 16 + 24);
-        op_2 = ((uint8_t *)(o_7 + 16))[pc];
+        o_8 = ({
+    b_2 = *(uint64_t *)(m_3 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_2 = ({
+    p_96 = b_2;
+    while (((p_96 & 7) == 0) && (((*(uint64_t *)(p_96 + 8)) & FWD_TAG) != 0)) {
+        p_96 = (*(uint64_t *)(p_96 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_3 = p_96;
+    r_follow_3; });
+    }
+    r_bytecodes_of_2 = b_2;
+    r_bytecodes_of_2; });
+        op_2 = ((uint8_t *)(o_8 + 16))[pc];
         (opt_nodes + n_14)->state = state_act(a, (int32_t)(pc + ({
     if (op_2 < 0x68) {
         r_length_of_2 = 1;
@@ -13093,8 +15322,20 @@ exit_length_of_2:;
         (opt_nodes + n_19)->aux2 = (opt_nodes + n_19)->aux2 | SI_PERFORMED;
     }
     m_4 = (opt_acts + a)->method;
-    o_8 = *(uint64_t *)(m_4 + 16 + 24);
-    op_3 = ((uint8_t *)(o_8 + 16))[pc];
+    o_9 = ({
+    b_3 = *(uint64_t *)(m_4 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_3 = ({
+    p_97 = b_3;
+    while (((p_97 & 7) == 0) && (((*(uint64_t *)(p_97 + 8)) & FWD_TAG) != 0)) {
+        p_97 = (*(uint64_t *)(p_97 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_4 = p_97;
+    r_follow_4; });
+    }
+    r_bytecodes_of_3 = b_3;
+    r_bytecodes_of_3; });
+    op_3 = ((uint8_t *)(o_9 + 16))[pc];
     (opt_nodes + n_19)->state = state_act(a, (int32_t)(pc + ({
     if (op_3 < 0x68) {
         r_length_of_3 = 1;
@@ -13178,192 +15419,192 @@ exit_block_call:;
         goto exit_send_resolved;
     }
     if (((jit_flags & JIT_FLAG_PRIMS) != 0) && ({
-    p_95 = ({
-    p_94 = *(uint64_t *)(m + 16 + 56);
-    r_method_primitive_5 = (p_94 & 1) != 0 ? (int32_t)((((int64_t)p_94) >> 1) & CM_PRIM_MASK) : 0;
+    p_99 = ({
+    p_98 = *(uint64_t *)(m + 16 + 56);
+    r_method_primitive_5 = (p_98 & 1) != 0 ? (int32_t)((((int64_t)p_98) >> 1) & CM_PRIM_MASK) : 0;
     r_method_primitive_5; });
     if (!((({
     if (!ob_prims_known) {
         ob_prims_known = true;
         memset(ob_prim_kinds, 0, OPT_MAX_PRIM);
-        p_96 = primitive_number_named("at");
-        if ((p_96 > 0) && (p_96 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_96] = 1U;
-        }
-        p_97 = primitive_number_named("atPut");
-        if ((p_97 > 0) && (p_97 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_97] = 2U;
-        }
-        p_98 = primitive_number_named("basicSize");
-        if ((p_98 > 0) && (p_98 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_98] = 3U;
-        }
-        p_99 = primitive_number_named("stringAt");
-        if ((p_99 > 0) && (p_99 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_99] = 4U;
-        }
-        p_100 = primitive_number_named("stringAtPut");
+        p_100 = primitive_number_named("at");
         if ((p_100 > 0) && (p_100 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_100] = 5U;
+            ob_prim_kinds[p_100] = 1U;
         }
-        p_101 = primitive_number_named("class");
+        p_101 = primitive_number_named("atPut");
         if ((p_101 > 0) && (p_101 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_101] = 6U;
+            ob_prim_kinds[p_101] = 2U;
         }
-        p_102 = primitive_number_named("identical");
+        p_102 = primitive_number_named("basicSize");
         if ((p_102 > 0) && (p_102 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_102] = 7U;
+            ob_prim_kinds[p_102] = 3U;
         }
-        p_103 = primitive_number_named("intAdd");
+        p_103 = primitive_number_named("stringAt");
         if ((p_103 > 0) && (p_103 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_103] = 32U;
+            ob_prim_kinds[p_103] = 4U;
         }
-        p_104 = primitive_number_named("intSub");
+        p_104 = primitive_number_named("stringAtPut");
         if ((p_104 > 0) && (p_104 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_104] = 33U;
+            ob_prim_kinds[p_104] = 5U;
         }
-        p_105 = primitive_number_named("intLess");
+        p_105 = primitive_number_named("class");
         if ((p_105 > 0) && (p_105 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_105] = 34U;
+            ob_prim_kinds[p_105] = 6U;
         }
-        p_106 = primitive_number_named("intGreater");
+        p_106 = primitive_number_named("identical");
         if ((p_106 > 0) && (p_106 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_106] = 35U;
+            ob_prim_kinds[p_106] = 7U;
         }
-        p_107 = primitive_number_named("intLessEq");
+        p_107 = primitive_number_named("intAdd");
         if ((p_107 > 0) && (p_107 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_107] = 36U;
+            ob_prim_kinds[p_107] = 32U;
         }
-        p_108 = primitive_number_named("intGreaterEq");
+        p_108 = primitive_number_named("intSub");
         if ((p_108 > 0) && (p_108 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_108] = 37U;
+            ob_prim_kinds[p_108] = 33U;
         }
-        p_109 = primitive_number_named("intEq");
+        p_109 = primitive_number_named("intLess");
         if ((p_109 > 0) && (p_109 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_109] = 38U;
+            ob_prim_kinds[p_109] = 34U;
         }
-        p_110 = primitive_number_named("intNotEq");
+        p_110 = primitive_number_named("intGreater");
         if ((p_110 > 0) && (p_110 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_110] = 39U;
+            ob_prim_kinds[p_110] = 35U;
         }
-        p_111 = primitive_number_named("intMul");
+        p_111 = primitive_number_named("intLessEq");
         if ((p_111 > 0) && (p_111 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_111] = 40U;
+            ob_prim_kinds[p_111] = 36U;
         }
-        p_112 = primitive_number_named("intBitAnd");
+        p_112 = primitive_number_named("intGreaterEq");
         if ((p_112 > 0) && (p_112 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_112] = 46U;
+            ob_prim_kinds[p_112] = 37U;
         }
-        p_113 = primitive_number_named("intBitOr");
+        p_113 = primitive_number_named("intEq");
         if ((p_113 > 0) && (p_113 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_113] = 47U;
+            ob_prim_kinds[p_113] = 38U;
         }
-        p_114 = primitive_number_named("intMod");
+        p_114 = primitive_number_named("intNotEq");
         if ((p_114 > 0) && (p_114 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_114] = 42U;
+            ob_prim_kinds[p_114] = 39U;
         }
-        p_115 = primitive_number_named("intBitXor");
+        p_115 = primitive_number_named("intMul");
         if ((p_115 > 0) && (p_115 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_115] = 43U;
+            ob_prim_kinds[p_115] = 40U;
         }
-        p_116 = primitive_number_named("intBitShift");
+        p_116 = primitive_number_named("intBitAnd");
         if ((p_116 > 0) && (p_116 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_116] = 44U;
+            ob_prim_kinds[p_116] = 46U;
         }
-        p_117 = primitive_number_named("intFloorDiv");
+        p_117 = primitive_number_named("intBitOr");
         if ((p_117 > 0) && (p_117 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_117] = 45U;
+            ob_prim_kinds[p_117] = 47U;
         }
-        p_118 = primitive_number_named("intQuo");
+        p_118 = primitive_number_named("intMod");
         if ((p_118 > 0) && (p_118 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_118] = 48U;
+            ob_prim_kinds[p_118] = 42U;
         }
-        p_119 = primitive_number_named("intRem");
+        p_119 = primitive_number_named("intBitXor");
         if ((p_119 > 0) && (p_119 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_119] = 49U;
+            ob_prim_kinds[p_119] = 43U;
         }
-        p_120 = primitive_number_named("charValue");
+        p_120 = primitive_number_named("intBitShift");
         if ((p_120 > 0) && (p_120 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_120] = 12U;
+            ob_prim_kinds[p_120] = 44U;
         }
-        p_121 = primitive_number_named("charFromValue");
+        p_121 = primitive_number_named("intFloorDiv");
         if ((p_121 > 0) && (p_121 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_121] = 13U;
+            ob_prim_kinds[p_121] = 45U;
         }
-        p_122 = primitive_number_named("floatAdd");
+        p_122 = primitive_number_named("intQuo");
         if ((p_122 > 0) && (p_122 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_122] = 64U;
+            ob_prim_kinds[p_122] = 48U;
         }
-        p_123 = primitive_number_named("floatSub");
+        p_123 = primitive_number_named("intRem");
         if ((p_123 > 0) && (p_123 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_123] = 65U;
+            ob_prim_kinds[p_123] = 49U;
         }
-        p_124 = primitive_number_named("floatLess");
+        p_124 = primitive_number_named("charValue");
         if ((p_124 > 0) && (p_124 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_124] = 66U;
+            ob_prim_kinds[p_124] = 12U;
         }
-        p_125 = primitive_number_named("floatGreater");
+        p_125 = primitive_number_named("charFromValue");
         if ((p_125 > 0) && (p_125 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_125] = 67U;
+            ob_prim_kinds[p_125] = 13U;
         }
-        p_126 = primitive_number_named("floatLessEq");
+        p_126 = primitive_number_named("floatAdd");
         if ((p_126 > 0) && (p_126 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_126] = 68U;
+            ob_prim_kinds[p_126] = 64U;
         }
-        p_127 = primitive_number_named("floatGreaterEq");
+        p_127 = primitive_number_named("floatSub");
         if ((p_127 > 0) && (p_127 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_127] = 69U;
+            ob_prim_kinds[p_127] = 65U;
         }
-        p_128 = primitive_number_named("floatEq");
+        p_128 = primitive_number_named("floatLess");
         if ((p_128 > 0) && (p_128 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_128] = 70U;
+            ob_prim_kinds[p_128] = 66U;
         }
-        p_129 = primitive_number_named("floatNotEq");
+        p_129 = primitive_number_named("floatGreater");
         if ((p_129 > 0) && (p_129 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_129] = 71U;
+            ob_prim_kinds[p_129] = 67U;
         }
-        p_130 = primitive_number_named("floatMul");
+        p_130 = primitive_number_named("floatLessEq");
         if ((p_130 > 0) && (p_130 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_130] = 72U;
+            ob_prim_kinds[p_130] = 68U;
         }
-        p_131 = primitive_number_named("floatDiv");
+        p_131 = primitive_number_named("floatGreaterEq");
         if ((p_131 > 0) && (p_131 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_131] = 73U;
+            ob_prim_kinds[p_131] = 69U;
         }
-        p_132 = primitive_number_named("floatSqrt");
+        p_132 = primitive_number_named("floatEq");
         if ((p_132 > 0) && (p_132 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_132] = 8U;
+            ob_prim_kinds[p_132] = 70U;
         }
-        p_133 = primitive_number_named("basicNew");
+        p_133 = primitive_number_named("floatNotEq");
         if ((p_133 > 0) && (p_133 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_133] = 9U;
+            ob_prim_kinds[p_133] = 71U;
         }
-        p_134 = primitive_number_named("basicNew:");
+        p_134 = primitive_number_named("floatMul");
         if ((p_134 > 0) && (p_134 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_134] = 10U;
+            ob_prim_kinds[p_134] = 72U;
         }
-        p_135 = primitive_number_named("closureValue");
+        p_135 = primitive_number_named("floatDiv");
         if ((p_135 > 0) && (p_135 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_135] = 11U;
+            ob_prim_kinds[p_135] = 73U;
         }
-        p_136 = primitive_number_named("replaceFromToWithStartingAt");
+        p_136 = primitive_number_named("floatSqrt");
         if ((p_136 > 0) && (p_136 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_136] = 14U;
+            ob_prim_kinds[p_136] = 8U;
         }
-        p_137 = primitive_number_named("stringHash");
+        p_137 = primitive_number_named("basicNew");
         if ((p_137 > 0) && (p_137 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_137] = 15U;
+            ob_prim_kinds[p_137] = 9U;
         }
-        p_138 = primitive_number_named("stringCompare");
+        p_138 = primitive_number_named("basicNew:");
         if ((p_138 > 0) && (p_138 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_138] = 16U;
+            ob_prim_kinds[p_138] = 10U;
+        }
+        p_139 = primitive_number_named("closureValue");
+        if ((p_139 > 0) && (p_139 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_139] = 11U;
+        }
+        p_140 = primitive_number_named("replaceFromToWithStartingAt");
+        if ((p_140 > 0) && (p_140 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_140] = 14U;
+        }
+        p_141 = primitive_number_named("stringHash");
+        if ((p_141 > 0) && (p_141 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_141] = 15U;
+        }
+        p_142 = primitive_number_named("stringCompare");
+        if ((p_142 > 0) && (p_142 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_142] = 16U;
         }
     }
-    if ((p_95 <= 0) || (p_95 >= OPT_MAX_PRIM)) {
+    if ((p_99 <= 0) || (p_99 >= OPT_MAX_PRIM)) {
         r_prim_kind_of_3 = 0;
         goto exit_prim_kind_of_3;
     }
-    r_prim_kind_of_3 = (int32_t)ob_prim_kinds[p_95];
+    r_prim_kind_of_3 = (int32_t)ob_prim_kinds[p_99];
 exit_prim_kind_of_3:;
     r_prim_kind_of_3; }) == OPK_REPLACE) && (argc == 4))) {
         r_replace = false;
@@ -13423,8 +15664,20 @@ exit_prim_kind_of_3:;
         (opt_nodes + n_26)->aux2 = (opt_nodes + n_26)->aux2 | SI_PERFORMED;
     }
     m_5 = (opt_acts + a)->method;
-    o_9 = *(uint64_t *)(m_5 + 16 + 24);
-    op_4 = ((uint8_t *)(o_9 + 16))[pc];
+    o_10 = ({
+    b_4 = *(uint64_t *)(m_5 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_4 = ({
+    p_143 = b_4;
+    while (((p_143 & 7) == 0) && (((*(uint64_t *)(p_143 + 8)) & FWD_TAG) != 0)) {
+        p_143 = (*(uint64_t *)(p_143 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_5 = p_143;
+    r_follow_5; });
+    }
+    r_bytecodes_of_4 = b_4;
+    r_bytecodes_of_4; });
+    op_4 = ((uint8_t *)(o_10 + 16))[pc];
     (opt_nodes + n_26)->state = state_act(a, (int32_t)(pc + ({
     if (op_4 < 0x68) {
         r_length_of_4 = 1;
@@ -13515,11 +15768,11 @@ exit_replace:;
         goto exit_send_resolved;
     }
     if ((({
-    p_139 = *(uint64_t *)(m + 16 + 56);
-    r_method_primitive_6 = (p_139 & 1) != 0 ? (int32_t)((((int64_t)p_139) >> 1) & CM_PRIM_MASK) : 0;
+    p_144 = *(uint64_t *)(m + 16 + 56);
+    r_method_primitive_6 = (p_144 & 1) != 0 ? (int32_t)((((int64_t)p_144) >> 1) & CM_PRIM_MASK) : 0;
     r_method_primitive_6; }) != 0) && (((jit_flags & JIT_FLAG_PRIMS) != 0) && inline_primitive(({
-    p_140 = *(uint64_t *)(m + 16 + 56);
-    r_method_primitive_7 = (p_140 & 1) != 0 ? (int32_t)((((int64_t)p_140) >> 1) & CM_PRIM_MASK) : 0;
+    p_145 = *(uint64_t *)(m + 16 + 56);
+    r_method_primitive_7 = (p_145 & 1) != 0 ? (int32_t)((((int64_t)p_145) >> 1) & CM_PRIM_MASK) : 0;
     r_method_primitive_7; }), cls, argc, pc, a, r))) {
         r_send_resolved = true;
         goto exit_send_resolved;
@@ -13558,8 +15811,20 @@ exit_replace:;
         (opt_nodes + n_32)->aux2 = (opt_nodes + n_32)->aux2 | SI_PERFORMED;
     }
     m_6 = (opt_acts + a)->method;
-    o_10 = *(uint64_t *)(m_6 + 16 + 24);
-    op_5 = ((uint8_t *)(o_10 + 16))[pc];
+    o_11 = ({
+    b_5 = *(uint64_t *)(m_6 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_5 = ({
+    p_146 = b_5;
+    while (((p_146 & 7) == 0) && (((*(uint64_t *)(p_146 + 8)) & FWD_TAG) != 0)) {
+        p_146 = (*(uint64_t *)(p_146 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_6 = p_146;
+    r_follow_6; });
+    }
+    r_bytecodes_of_5 = b_5;
+    r_bytecodes_of_5; });
+    op_5 = ((uint8_t *)(o_11 + 16))[pc];
     (opt_nodes + n_32)->state = state_act(a, (int32_t)(pc + ({
     if (op_5 < 0x68) {
         r_length_of_5 = 1;
@@ -13650,21 +15915,28 @@ exit_send:;
     n_37 = live_value_of(rcv);
     nd_2 = opt_nodes + n_37;
     if ((int32_t)nd_2->op == O_CONST) {
-        o_11 = (uint64_t)nd_2->aux;
+        o_12 = (uint64_t)nd_2->aux;
         r_known_class_of = ({
-    if ((o_11 & 1) != 0) {
+    if ((o_12 & 1) != 0) {
         r_class_of_2 = cls_smallint;
         goto exit_class_of_2;
     }
-    if ((o_11 & 7) == 0) {
-        r_class_of_2 = *(uint64_t *)(o_11 + 8);
+    if ((o_12 & 7) == 0) {
+        o_13 = ({
+    p_147 = o_12;
+    while (((p_147 & 7) == 0) && (((*(uint64_t *)(p_147 + 8)) & FWD_TAG) != 0)) {
+        p_147 = (*(uint64_t *)(p_147 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_7 = p_147;
+    r_follow_7; });
+        r_class_of_2 = *(uint64_t *)(o_13 + 8);
         goto exit_class_of_2;
     }
-    if ((o_11 & 7) == 2) {
+    if ((o_12 & 7) == 2) {
         r_class_of_2 = cls_char;
         goto exit_class_of_2;
     }
-    if ((o_11 & 7) == 4) {
+    if ((o_12 & 7) == 4) {
         r_class_of_2 = cls_smallfloat;
         goto exit_class_of_2;
     }
@@ -13688,7 +15960,14 @@ exit_class_of_2:;
         goto exit_class_of_3;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_3 = *(uint64_t *)(nil_oop + 8);
+        o_14 = ({
+    p_148 = nil_oop;
+    while (((p_148 & 7) == 0) && (((*(uint64_t *)(p_148 + 8)) & FWD_TAG) != 0)) {
+        p_148 = (*(uint64_t *)(p_148 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_8 = p_148;
+    r_follow_8; });
+        r_class_of_3 = *(uint64_t *)(o_14 + 8);
         goto exit_class_of_3;
     }
     if ((nil_oop & 7) == 2) {
@@ -13810,6 +16089,7 @@ exit_any_immediate:;
     r_add_12 = n_38;
     r_add_12; });
         (opt_nodes + rcv_class)->a = rcv;
+        (opt_nodes + rcv_class)->aux = 1;
     }
     for (i_23 = 0; i_23 <= n - 1; i_23++) {
         cls = and_ints && (i_23 == n - 1) ? cls_smallint : site->classes[i_23];
@@ -13828,21 +16108,28 @@ exit_any_immediate:;
     n_42 = live_value_of(rcv_class);
     nd_3 = opt_nodes + n_42;
     if ((int32_t)nd_3->op == O_CONST) {
-        o_12 = (uint64_t)nd_3->aux;
+        o_15 = (uint64_t)nd_3->aux;
         r_known_class_of_2 = ({
-    if ((o_12 & 1) != 0) {
+    if ((o_15 & 1) != 0) {
         r_class_of_4 = cls_smallint;
         goto exit_class_of_4;
     }
-    if ((o_12 & 7) == 0) {
-        r_class_of_4 = *(uint64_t *)(o_12 + 8);
+    if ((o_15 & 7) == 0) {
+        o_16 = ({
+    p_149 = o_15;
+    while (((p_149 & 7) == 0) && (((*(uint64_t *)(p_149 + 8)) & FWD_TAG) != 0)) {
+        p_149 = (*(uint64_t *)(p_149 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_9 = p_149;
+    r_follow_9; });
+        r_class_of_4 = *(uint64_t *)(o_16 + 8);
         goto exit_class_of_4;
     }
-    if ((o_12 & 7) == 2) {
+    if ((o_15 & 7) == 2) {
         r_class_of_4 = cls_char;
         goto exit_class_of_4;
     }
-    if ((o_12 & 7) == 4) {
+    if ((o_15 & 7) == 4) {
         r_class_of_4 = cls_smallfloat;
         goto exit_class_of_4;
     }
@@ -13866,7 +16153,14 @@ exit_class_of_4:;
         goto exit_class_of_5;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_5 = *(uint64_t *)(nil_oop + 8);
+        o_17 = ({
+    p_150 = nil_oop;
+    while (((p_150 & 7) == 0) && (((*(uint64_t *)(p_150 + 8)) & FWD_TAG) != 0)) {
+        p_150 = (*(uint64_t *)(p_150 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_10 = p_150;
+    r_follow_10; });
+        r_class_of_5 = *(uint64_t *)(o_17 + 8);
         goto exit_class_of_5;
     }
     if ((nil_oop & 7) == 2) {
@@ -13896,21 +16190,28 @@ exit_known_class_of_2:;
     n_43 = live_value_of(y);
     nd_4 = opt_nodes + n_43;
     if ((int32_t)nd_4->op == O_CONST) {
-        o_13 = (uint64_t)nd_4->aux;
+        o_18 = (uint64_t)nd_4->aux;
         r_known_class_of_3 = ({
-    if ((o_13 & 1) != 0) {
+    if ((o_18 & 1) != 0) {
         r_class_of_6 = cls_smallint;
         goto exit_class_of_6;
     }
-    if ((o_13 & 7) == 0) {
-        r_class_of_6 = *(uint64_t *)(o_13 + 8);
+    if ((o_18 & 7) == 0) {
+        o_19 = ({
+    p_151 = o_18;
+    while (((p_151 & 7) == 0) && (((*(uint64_t *)(p_151 + 8)) & FWD_TAG) != 0)) {
+        p_151 = (*(uint64_t *)(p_151 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_11 = p_151;
+    r_follow_11; });
+        r_class_of_6 = *(uint64_t *)(o_19 + 8);
         goto exit_class_of_6;
     }
-    if ((o_13 & 7) == 2) {
+    if ((o_18 & 7) == 2) {
         r_class_of_6 = cls_char;
         goto exit_class_of_6;
     }
-    if ((o_13 & 7) == 4) {
+    if ((o_18 & 7) == 4) {
         r_class_of_6 = cls_smallfloat;
         goto exit_class_of_6;
     }
@@ -13934,7 +16235,14 @@ exit_class_of_6:;
         goto exit_class_of_7;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_7 = *(uint64_t *)(nil_oop + 8);
+        o_20 = ({
+    p_152 = nil_oop;
+    while (((p_152 & 7) == 0) && (((*(uint64_t *)(p_152 + 8)) & FWD_TAG) != 0)) {
+        p_152 = (*(uint64_t *)(p_152 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_12 = p_152;
+    r_follow_12; });
+        r_class_of_7 = *(uint64_t *)(o_20 + 8);
         goto exit_class_of_7;
     }
     if ((nil_oop & 7) == 2) {
@@ -13964,21 +16272,28 @@ exit_known_class_of_3:;
     n_44 = live_value_of(rcv_class);
     nd_5 = opt_nodes + n_44;
     if ((int32_t)nd_5->op == O_CONST) {
-        o_14 = (uint64_t)nd_5->aux;
+        o_21 = (uint64_t)nd_5->aux;
         r_known_class_of_4 = ({
-    if ((o_14 & 1) != 0) {
+    if ((o_21 & 1) != 0) {
         r_class_of_8 = cls_smallint;
         goto exit_class_of_8;
     }
-    if ((o_14 & 7) == 0) {
-        r_class_of_8 = *(uint64_t *)(o_14 + 8);
+    if ((o_21 & 7) == 0) {
+        o_22 = ({
+    p_153 = o_21;
+    while (((p_153 & 7) == 0) && (((*(uint64_t *)(p_153 + 8)) & FWD_TAG) != 0)) {
+        p_153 = (*(uint64_t *)(p_153 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_13 = p_153;
+    r_follow_13; });
+        r_class_of_8 = *(uint64_t *)(o_22 + 8);
         goto exit_class_of_8;
     }
-    if ((o_14 & 7) == 2) {
+    if ((o_21 & 7) == 2) {
         r_class_of_8 = cls_char;
         goto exit_class_of_8;
     }
-    if ((o_14 & 7) == 4) {
+    if ((o_21 & 7) == 4) {
         r_class_of_8 = cls_smallfloat;
         goto exit_class_of_8;
     }
@@ -14002,7 +16317,14 @@ exit_class_of_8:;
         goto exit_class_of_9;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_9 = *(uint64_t *)(nil_oop + 8);
+        o_23 = ({
+    p_154 = nil_oop;
+    while (((p_154 & 7) == 0) && (((*(uint64_t *)(p_154 + 8)) & FWD_TAG) != 0)) {
+        p_154 = (*(uint64_t *)(p_154 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_14 = p_154;
+    r_follow_14; });
+        r_class_of_9 = *(uint64_t *)(o_23 + 8);
         goto exit_class_of_9;
     }
     if ((nil_oop & 7) == 2) {
@@ -14032,21 +16354,28 @@ exit_known_class_of_4:;
     n_45 = live_value_of(y);
     nd_6 = opt_nodes + n_45;
     if ((int32_t)nd_6->op == O_CONST) {
-        o_15 = (uint64_t)nd_6->aux;
+        o_24 = (uint64_t)nd_6->aux;
         r_known_class_of_5 = ({
-    if ((o_15 & 1) != 0) {
+    if ((o_24 & 1) != 0) {
         r_class_of_10 = cls_smallint;
         goto exit_class_of_10;
     }
-    if ((o_15 & 7) == 0) {
-        r_class_of_10 = *(uint64_t *)(o_15 + 8);
+    if ((o_24 & 7) == 0) {
+        o_25 = ({
+    p_155 = o_24;
+    while (((p_155 & 7) == 0) && (((*(uint64_t *)(p_155 + 8)) & FWD_TAG) != 0)) {
+        p_155 = (*(uint64_t *)(p_155 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_15 = p_155;
+    r_follow_15; });
+        r_class_of_10 = *(uint64_t *)(o_25 + 8);
         goto exit_class_of_10;
     }
-    if ((o_15 & 7) == 2) {
+    if ((o_24 & 7) == 2) {
         r_class_of_10 = cls_char;
         goto exit_class_of_10;
     }
-    if ((o_15 & 7) == 4) {
+    if ((o_24 & 7) == 4) {
         r_class_of_10 = cls_smallfloat;
         goto exit_class_of_10;
     }
@@ -14070,7 +16399,14 @@ exit_class_of_10:;
         goto exit_class_of_11;
     }
     if ((nil_oop & 7) == 0) {
-        r_class_of_11 = *(uint64_t *)(nil_oop + 8);
+        o_26 = ({
+    p_156 = nil_oop;
+    while (((p_156 & 7) == 0) && (((*(uint64_t *)(p_156 + 8)) & FWD_TAG) != 0)) {
+        p_156 = (*(uint64_t *)(p_156 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_16 = p_156;
+    r_follow_16; });
+        r_class_of_11 = *(uint64_t *)(o_26 + 8);
         goto exit_class_of_11;
     }
     if ((nil_oop & 7) == 2) {
@@ -14193,17 +16529,32 @@ exit_type:;
         goto exit_send_2;
     }
     r_send_2 = ({
+    if (!({
     for (i_24 = 0; i_24 <= ob_dep_count - 1; i_24++) {
         if (ob_deps[i_24] == sel) {
+            r_note_dependency_2 = true;
             goto exit_note_dependency_2;
         }
     }
     if (ob_dep_count >= OPT_MAX_DEPS) {
+        r_note_dependency_2 = false;
         goto exit_note_dependency_2;
     }
     ob_deps[ob_dep_count] = sel;
     ob_dep_count = ob_dep_count + 1;
+    r_note_dependency_2 = true;
 exit_note_dependency_2:;
+    r_note_dependency_2; })) {
+        if ((!ob_bailed) && (getenv("SAMALTAK_OPT_TRACE") != NULL)) {
+            fprintf(stderr, "opt: bail at pc %d of act %d\n", opt_cur_pc, opt_cur_act);
+        }
+        if ((!ob_bailed) && ((ob_foreign_depth > 0) && (ob_no_foreign_count < 8))) {
+            ob_no_foreign_m[ob_no_foreign_count] = ob_foreign_m[ob_foreign_depth - 1];
+            ob_no_foreign_s[ob_no_foreign_count] = ob_foreign_s[ob_foreign_depth - 1];
+            ob_no_foreign_count = ob_no_foreign_count + 1;
+        }
+        ob_bailed = true;
+    }
     var_15 = (opt_acts + a)->var_base + r;
     if ((var_15 < OPT_MAX_VARS) && (ob_arg_flags[var_15] == 2)) {
         n_56 = ({
@@ -14221,13 +16572,13 @@ exit_write_8:;
     if ((kind == 0) && ({
     i_25 = r + 1;
     n_59 = argc - 1;
-    (p_141 = ({
+    (p_157 = ({
     if (!((ob_perform_act < 0) && ((prim_kind_of(({
-    p_142 = *(uint64_t *)(m_9 + 16 + 56);
-    r_method_primitive_8 = (p_142 & 1) != 0 ? (int32_t)((((int64_t)p_142) >> 1) & CM_PRIM_MASK) : 0;
+    p_158 = *(uint64_t *)(m_9 + 16 + 56);
+    r_method_primitive_8 = (p_158 & 1) != 0 ? (int32_t)((((int64_t)p_158) >> 1) & CM_PRIM_MASK) : 0;
     r_method_primitive_8; })) == PK_PERFORM) && ((prim_op_of(({
-    p_143 = *(uint64_t *)(m_9 + 16 + 56);
-    r_method_primitive_9 = (p_143 & 1) != 0 ? (int32_t)((((int64_t)p_143) >> 1) & CM_PRIM_MASK) : 0;
+    p_159 = *(uint64_t *)(m_9 + 16 + 56);
+    r_method_primitive_9 = (p_159 & 1) != 0 ? (int32_t)((((int64_t)p_159) >> 1) & CM_PRIM_MASK) : 0;
     r_method_primitive_9; })) == 0) && ((n_59 >= 0) && (n_59 < 8)))))) {
         r_performed_at_2 = 0ULL;
         goto exit_performed_at_2;
@@ -14246,196 +16597,196 @@ exit_write_8:;
     r_performed_at_2 = (uint64_t)nd_7->aux;
 exit_performed_at_2:;
     r_performed_at_2; })) != 0; })) {
-        r_send_resolved_2 = send_performed(p_141, g, cls, argc - 1, pc, a, r);
+        r_send_resolved_2 = send_performed(p_157, g, cls, argc - 1, pc, a, r);
         goto exit_send_resolved_2;
     }
     if (((jit_flags & JIT_FLAG_ALLOC) != 0) && ({
-    p_145 = ({
-    p_144 = *(uint64_t *)(m_9 + 16 + 56);
-    r_method_primitive_10 = (p_144 & 1) != 0 ? (int32_t)((((int64_t)p_144) >> 1) & CM_PRIM_MASK) : 0;
+    p_161 = ({
+    p_160 = *(uint64_t *)(m_9 + 16 + 56);
+    r_method_primitive_10 = (p_160 & 1) != 0 ? (int32_t)((((int64_t)p_160) >> 1) & CM_PRIM_MASK) : 0;
     r_method_primitive_10; });
     kind_5 = ({
     if (!ob_prims_known) {
         ob_prims_known = true;
         memset(ob_prim_kinds, 0, OPT_MAX_PRIM);
-        p_146 = primitive_number_named("at");
-        if ((p_146 > 0) && (p_146 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_146] = 1U;
-        }
-        p_147 = primitive_number_named("atPut");
-        if ((p_147 > 0) && (p_147 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_147] = 2U;
-        }
-        p_148 = primitive_number_named("basicSize");
-        if ((p_148 > 0) && (p_148 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_148] = 3U;
-        }
-        p_149 = primitive_number_named("stringAt");
-        if ((p_149 > 0) && (p_149 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_149] = 4U;
-        }
-        p_150 = primitive_number_named("stringAtPut");
-        if ((p_150 > 0) && (p_150 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_150] = 5U;
-        }
-        p_151 = primitive_number_named("class");
-        if ((p_151 > 0) && (p_151 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_151] = 6U;
-        }
-        p_152 = primitive_number_named("identical");
-        if ((p_152 > 0) && (p_152 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_152] = 7U;
-        }
-        p_153 = primitive_number_named("intAdd");
-        if ((p_153 > 0) && (p_153 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_153] = 32U;
-        }
-        p_154 = primitive_number_named("intSub");
-        if ((p_154 > 0) && (p_154 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_154] = 33U;
-        }
-        p_155 = primitive_number_named("intLess");
-        if ((p_155 > 0) && (p_155 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_155] = 34U;
-        }
-        p_156 = primitive_number_named("intGreater");
-        if ((p_156 > 0) && (p_156 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_156] = 35U;
-        }
-        p_157 = primitive_number_named("intLessEq");
-        if ((p_157 > 0) && (p_157 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_157] = 36U;
-        }
-        p_158 = primitive_number_named("intGreaterEq");
-        if ((p_158 > 0) && (p_158 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_158] = 37U;
-        }
-        p_159 = primitive_number_named("intEq");
-        if ((p_159 > 0) && (p_159 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_159] = 38U;
-        }
-        p_160 = primitive_number_named("intNotEq");
-        if ((p_160 > 0) && (p_160 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_160] = 39U;
-        }
-        p_161 = primitive_number_named("intMul");
-        if ((p_161 > 0) && (p_161 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_161] = 40U;
-        }
-        p_162 = primitive_number_named("intBitAnd");
+        p_162 = primitive_number_named("at");
         if ((p_162 > 0) && (p_162 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_162] = 46U;
+            ob_prim_kinds[p_162] = 1U;
         }
-        p_163 = primitive_number_named("intBitOr");
+        p_163 = primitive_number_named("atPut");
         if ((p_163 > 0) && (p_163 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_163] = 47U;
+            ob_prim_kinds[p_163] = 2U;
         }
-        p_164 = primitive_number_named("intMod");
+        p_164 = primitive_number_named("basicSize");
         if ((p_164 > 0) && (p_164 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_164] = 42U;
+            ob_prim_kinds[p_164] = 3U;
         }
-        p_165 = primitive_number_named("intBitXor");
+        p_165 = primitive_number_named("stringAt");
         if ((p_165 > 0) && (p_165 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_165] = 43U;
+            ob_prim_kinds[p_165] = 4U;
         }
-        p_166 = primitive_number_named("intBitShift");
+        p_166 = primitive_number_named("stringAtPut");
         if ((p_166 > 0) && (p_166 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_166] = 44U;
+            ob_prim_kinds[p_166] = 5U;
         }
-        p_167 = primitive_number_named("intFloorDiv");
+        p_167 = primitive_number_named("class");
         if ((p_167 > 0) && (p_167 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_167] = 45U;
+            ob_prim_kinds[p_167] = 6U;
         }
-        p_168 = primitive_number_named("intQuo");
+        p_168 = primitive_number_named("identical");
         if ((p_168 > 0) && (p_168 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_168] = 48U;
+            ob_prim_kinds[p_168] = 7U;
         }
-        p_169 = primitive_number_named("intRem");
+        p_169 = primitive_number_named("intAdd");
         if ((p_169 > 0) && (p_169 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_169] = 49U;
+            ob_prim_kinds[p_169] = 32U;
         }
-        p_170 = primitive_number_named("charValue");
+        p_170 = primitive_number_named("intSub");
         if ((p_170 > 0) && (p_170 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_170] = 12U;
+            ob_prim_kinds[p_170] = 33U;
         }
-        p_171 = primitive_number_named("charFromValue");
+        p_171 = primitive_number_named("intLess");
         if ((p_171 > 0) && (p_171 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_171] = 13U;
+            ob_prim_kinds[p_171] = 34U;
         }
-        p_172 = primitive_number_named("floatAdd");
+        p_172 = primitive_number_named("intGreater");
         if ((p_172 > 0) && (p_172 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_172] = 64U;
+            ob_prim_kinds[p_172] = 35U;
         }
-        p_173 = primitive_number_named("floatSub");
+        p_173 = primitive_number_named("intLessEq");
         if ((p_173 > 0) && (p_173 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_173] = 65U;
+            ob_prim_kinds[p_173] = 36U;
         }
-        p_174 = primitive_number_named("floatLess");
+        p_174 = primitive_number_named("intGreaterEq");
         if ((p_174 > 0) && (p_174 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_174] = 66U;
+            ob_prim_kinds[p_174] = 37U;
         }
-        p_175 = primitive_number_named("floatGreater");
+        p_175 = primitive_number_named("intEq");
         if ((p_175 > 0) && (p_175 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_175] = 67U;
+            ob_prim_kinds[p_175] = 38U;
         }
-        p_176 = primitive_number_named("floatLessEq");
+        p_176 = primitive_number_named("intNotEq");
         if ((p_176 > 0) && (p_176 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_176] = 68U;
+            ob_prim_kinds[p_176] = 39U;
         }
-        p_177 = primitive_number_named("floatGreaterEq");
+        p_177 = primitive_number_named("intMul");
         if ((p_177 > 0) && (p_177 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_177] = 69U;
+            ob_prim_kinds[p_177] = 40U;
         }
-        p_178 = primitive_number_named("floatEq");
+        p_178 = primitive_number_named("intBitAnd");
         if ((p_178 > 0) && (p_178 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_178] = 70U;
+            ob_prim_kinds[p_178] = 46U;
         }
-        p_179 = primitive_number_named("floatNotEq");
+        p_179 = primitive_number_named("intBitOr");
         if ((p_179 > 0) && (p_179 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_179] = 71U;
+            ob_prim_kinds[p_179] = 47U;
         }
-        p_180 = primitive_number_named("floatMul");
+        p_180 = primitive_number_named("intMod");
         if ((p_180 > 0) && (p_180 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_180] = 72U;
+            ob_prim_kinds[p_180] = 42U;
         }
-        p_181 = primitive_number_named("floatDiv");
+        p_181 = primitive_number_named("intBitXor");
         if ((p_181 > 0) && (p_181 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_181] = 73U;
+            ob_prim_kinds[p_181] = 43U;
         }
-        p_182 = primitive_number_named("floatSqrt");
+        p_182 = primitive_number_named("intBitShift");
         if ((p_182 > 0) && (p_182 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_182] = 8U;
+            ob_prim_kinds[p_182] = 44U;
         }
-        p_183 = primitive_number_named("basicNew");
+        p_183 = primitive_number_named("intFloorDiv");
         if ((p_183 > 0) && (p_183 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_183] = 9U;
+            ob_prim_kinds[p_183] = 45U;
         }
-        p_184 = primitive_number_named("basicNew:");
+        p_184 = primitive_number_named("intQuo");
         if ((p_184 > 0) && (p_184 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_184] = 10U;
+            ob_prim_kinds[p_184] = 48U;
         }
-        p_185 = primitive_number_named("closureValue");
+        p_185 = primitive_number_named("intRem");
         if ((p_185 > 0) && (p_185 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_185] = 11U;
+            ob_prim_kinds[p_185] = 49U;
         }
-        p_186 = primitive_number_named("replaceFromToWithStartingAt");
+        p_186 = primitive_number_named("charValue");
         if ((p_186 > 0) && (p_186 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_186] = 14U;
+            ob_prim_kinds[p_186] = 12U;
         }
-        p_187 = primitive_number_named("stringHash");
+        p_187 = primitive_number_named("charFromValue");
         if ((p_187 > 0) && (p_187 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_187] = 15U;
+            ob_prim_kinds[p_187] = 13U;
         }
-        p_188 = primitive_number_named("stringCompare");
+        p_188 = primitive_number_named("floatAdd");
         if ((p_188 > 0) && (p_188 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_188] = 16U;
+            ob_prim_kinds[p_188] = 64U;
+        }
+        p_189 = primitive_number_named("floatSub");
+        if ((p_189 > 0) && (p_189 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_189] = 65U;
+        }
+        p_190 = primitive_number_named("floatLess");
+        if ((p_190 > 0) && (p_190 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_190] = 66U;
+        }
+        p_191 = primitive_number_named("floatGreater");
+        if ((p_191 > 0) && (p_191 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_191] = 67U;
+        }
+        p_192 = primitive_number_named("floatLessEq");
+        if ((p_192 > 0) && (p_192 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_192] = 68U;
+        }
+        p_193 = primitive_number_named("floatGreaterEq");
+        if ((p_193 > 0) && (p_193 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_193] = 69U;
+        }
+        p_194 = primitive_number_named("floatEq");
+        if ((p_194 > 0) && (p_194 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_194] = 70U;
+        }
+        p_195 = primitive_number_named("floatNotEq");
+        if ((p_195 > 0) && (p_195 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_195] = 71U;
+        }
+        p_196 = primitive_number_named("floatMul");
+        if ((p_196 > 0) && (p_196 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_196] = 72U;
+        }
+        p_197 = primitive_number_named("floatDiv");
+        if ((p_197 > 0) && (p_197 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_197] = 73U;
+        }
+        p_198 = primitive_number_named("floatSqrt");
+        if ((p_198 > 0) && (p_198 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_198] = 8U;
+        }
+        p_199 = primitive_number_named("basicNew");
+        if ((p_199 > 0) && (p_199 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_199] = 9U;
+        }
+        p_200 = primitive_number_named("basicNew:");
+        if ((p_200 > 0) && (p_200 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_200] = 10U;
+        }
+        p_201 = primitive_number_named("closureValue");
+        if ((p_201 > 0) && (p_201 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_201] = 11U;
+        }
+        p_202 = primitive_number_named("replaceFromToWithStartingAt");
+        if ((p_202 > 0) && (p_202 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_202] = 14U;
+        }
+        p_203 = primitive_number_named("stringHash");
+        if ((p_203 > 0) && (p_203 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_203] = 15U;
+        }
+        p_204 = primitive_number_named("stringCompare");
+        if ((p_204 > 0) && (p_204 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_204] = 16U;
         }
     }
-    if ((p_145 <= 0) || (p_145 >= OPT_MAX_PRIM)) {
+    if ((p_161 <= 0) || (p_161 >= OPT_MAX_PRIM)) {
         r_prim_kind_of_4 = 0;
         goto exit_prim_kind_of_4;
     }
-    r_prim_kind_of_4 = (int32_t)ob_prim_kinds[p_145];
+    r_prim_kind_of_4 = (int32_t)ob_prim_kinds[p_161];
 exit_prim_kind_of_4:;
     r_prim_kind_of_4; });
     if (!(((kind_5 == OPK_NEW) && (argc == 0)) || ((kind_5 == OPK_NEWSIZE) && (argc == 1)))) {
@@ -14453,7 +16804,14 @@ exit_prim_kind_of_4:;
         goto exit_class_of_12;
     }
     if ((inst_2 & 7) == 0) {
-        r_class_of_12 = *(uint64_t *)(inst_2 + 8);
+        o_27 = ({
+    p_205 = inst_2;
+    while (((p_205 & 7) == 0) && (((*(uint64_t *)(p_205 + 8)) & FWD_TAG) != 0)) {
+        p_205 = (*(uint64_t *)(p_205 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_17 = p_205;
+    r_follow_17; });
+        r_class_of_12 = *(uint64_t *)(o_27 + 8);
         goto exit_class_of_12;
     }
     if ((inst_2 & 7) == 2) {
@@ -14518,8 +16876,20 @@ exit_class_of_12:;
         (opt_nodes + n_62)->aux2 = (opt_nodes + n_62)->aux2 | SI_PERFORMED;
     }
     m_10 = (opt_acts + a)->method;
-    o_16 = *(uint64_t *)(m_10 + 16 + 24);
-    op_6 = ((uint8_t *)(o_16 + 16))[pc];
+    o_28 = ({
+    b_6 = *(uint64_t *)(m_10 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_6 = ({
+    p_206 = b_6;
+    while (((p_206 & 7) == 0) && (((*(uint64_t *)(p_206 + 8)) & FWD_TAG) != 0)) {
+        p_206 = (*(uint64_t *)(p_206 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_18 = p_206;
+    r_follow_18; });
+    }
+    r_bytecodes_of_6 = b_6;
+    r_bytecodes_of_6; });
+    op_6 = ((uint8_t *)(o_28 + 16))[pc];
     (opt_nodes + n_62)->state = state_act(a, (int32_t)(pc + ({
     if (op_6 < 0x68) {
         r_length_of_6 = 1;
@@ -14607,206 +16977,206 @@ exit_allocate_2:;
         goto exit_send_resolved_2;
     }
     if ((cls == cls_block) && (((jit_flags & JIT_FLAG_CALLS) != 0) && ({
-    p_190 = ({
-    p_189 = *(uint64_t *)(m_9 + 16 + 56);
-    r_method_primitive_11 = (p_189 & 1) != 0 ? (int32_t)((((int64_t)p_189) >> 1) & CM_PRIM_MASK) : 0;
+    p_208 = ({
+    p_207 = *(uint64_t *)(m_9 + 16 + 56);
+    r_method_primitive_11 = (p_207 & 1) != 0 ? (int32_t)((((int64_t)p_207) >> 1) & CM_PRIM_MASK) : 0;
     r_method_primitive_11; });
     ({
     if (!ob_prims_known) {
         ob_prims_known = true;
         memset(ob_prim_kinds, 0, OPT_MAX_PRIM);
-        p_191 = primitive_number_named("at");
-        if ((p_191 > 0) && (p_191 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_191] = 1U;
-        }
-        p_192 = primitive_number_named("atPut");
-        if ((p_192 > 0) && (p_192 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_192] = 2U;
-        }
-        p_193 = primitive_number_named("basicSize");
-        if ((p_193 > 0) && (p_193 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_193] = 3U;
-        }
-        p_194 = primitive_number_named("stringAt");
-        if ((p_194 > 0) && (p_194 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_194] = 4U;
-        }
-        p_195 = primitive_number_named("stringAtPut");
-        if ((p_195 > 0) && (p_195 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_195] = 5U;
-        }
-        p_196 = primitive_number_named("class");
-        if ((p_196 > 0) && (p_196 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_196] = 6U;
-        }
-        p_197 = primitive_number_named("identical");
-        if ((p_197 > 0) && (p_197 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_197] = 7U;
-        }
-        p_198 = primitive_number_named("intAdd");
-        if ((p_198 > 0) && (p_198 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_198] = 32U;
-        }
-        p_199 = primitive_number_named("intSub");
-        if ((p_199 > 0) && (p_199 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_199] = 33U;
-        }
-        p_200 = primitive_number_named("intLess");
-        if ((p_200 > 0) && (p_200 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_200] = 34U;
-        }
-        p_201 = primitive_number_named("intGreater");
-        if ((p_201 > 0) && (p_201 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_201] = 35U;
-        }
-        p_202 = primitive_number_named("intLessEq");
-        if ((p_202 > 0) && (p_202 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_202] = 36U;
-        }
-        p_203 = primitive_number_named("intGreaterEq");
-        if ((p_203 > 0) && (p_203 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_203] = 37U;
-        }
-        p_204 = primitive_number_named("intEq");
-        if ((p_204 > 0) && (p_204 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_204] = 38U;
-        }
-        p_205 = primitive_number_named("intNotEq");
-        if ((p_205 > 0) && (p_205 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_205] = 39U;
-        }
-        p_206 = primitive_number_named("intMul");
-        if ((p_206 > 0) && (p_206 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_206] = 40U;
-        }
-        p_207 = primitive_number_named("intBitAnd");
-        if ((p_207 > 0) && (p_207 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_207] = 46U;
-        }
-        p_208 = primitive_number_named("intBitOr");
-        if ((p_208 > 0) && (p_208 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_208] = 47U;
-        }
-        p_209 = primitive_number_named("intMod");
+        p_209 = primitive_number_named("at");
         if ((p_209 > 0) && (p_209 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_209] = 42U;
+            ob_prim_kinds[p_209] = 1U;
         }
-        p_210 = primitive_number_named("intBitXor");
+        p_210 = primitive_number_named("atPut");
         if ((p_210 > 0) && (p_210 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_210] = 43U;
+            ob_prim_kinds[p_210] = 2U;
         }
-        p_211 = primitive_number_named("intBitShift");
+        p_211 = primitive_number_named("basicSize");
         if ((p_211 > 0) && (p_211 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_211] = 44U;
+            ob_prim_kinds[p_211] = 3U;
         }
-        p_212 = primitive_number_named("intFloorDiv");
+        p_212 = primitive_number_named("stringAt");
         if ((p_212 > 0) && (p_212 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_212] = 45U;
+            ob_prim_kinds[p_212] = 4U;
         }
-        p_213 = primitive_number_named("intQuo");
+        p_213 = primitive_number_named("stringAtPut");
         if ((p_213 > 0) && (p_213 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_213] = 48U;
+            ob_prim_kinds[p_213] = 5U;
         }
-        p_214 = primitive_number_named("intRem");
+        p_214 = primitive_number_named("class");
         if ((p_214 > 0) && (p_214 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_214] = 49U;
+            ob_prim_kinds[p_214] = 6U;
         }
-        p_215 = primitive_number_named("charValue");
+        p_215 = primitive_number_named("identical");
         if ((p_215 > 0) && (p_215 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_215] = 12U;
+            ob_prim_kinds[p_215] = 7U;
         }
-        p_216 = primitive_number_named("charFromValue");
+        p_216 = primitive_number_named("intAdd");
         if ((p_216 > 0) && (p_216 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_216] = 13U;
+            ob_prim_kinds[p_216] = 32U;
         }
-        p_217 = primitive_number_named("floatAdd");
+        p_217 = primitive_number_named("intSub");
         if ((p_217 > 0) && (p_217 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_217] = 64U;
+            ob_prim_kinds[p_217] = 33U;
         }
-        p_218 = primitive_number_named("floatSub");
+        p_218 = primitive_number_named("intLess");
         if ((p_218 > 0) && (p_218 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_218] = 65U;
+            ob_prim_kinds[p_218] = 34U;
         }
-        p_219 = primitive_number_named("floatLess");
+        p_219 = primitive_number_named("intGreater");
         if ((p_219 > 0) && (p_219 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_219] = 66U;
+            ob_prim_kinds[p_219] = 35U;
         }
-        p_220 = primitive_number_named("floatGreater");
+        p_220 = primitive_number_named("intLessEq");
         if ((p_220 > 0) && (p_220 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_220] = 67U;
+            ob_prim_kinds[p_220] = 36U;
         }
-        p_221 = primitive_number_named("floatLessEq");
+        p_221 = primitive_number_named("intGreaterEq");
         if ((p_221 > 0) && (p_221 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_221] = 68U;
+            ob_prim_kinds[p_221] = 37U;
         }
-        p_222 = primitive_number_named("floatGreaterEq");
+        p_222 = primitive_number_named("intEq");
         if ((p_222 > 0) && (p_222 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_222] = 69U;
+            ob_prim_kinds[p_222] = 38U;
         }
-        p_223 = primitive_number_named("floatEq");
+        p_223 = primitive_number_named("intNotEq");
         if ((p_223 > 0) && (p_223 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_223] = 70U;
+            ob_prim_kinds[p_223] = 39U;
         }
-        p_224 = primitive_number_named("floatNotEq");
+        p_224 = primitive_number_named("intMul");
         if ((p_224 > 0) && (p_224 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_224] = 71U;
+            ob_prim_kinds[p_224] = 40U;
         }
-        p_225 = primitive_number_named("floatMul");
+        p_225 = primitive_number_named("intBitAnd");
         if ((p_225 > 0) && (p_225 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_225] = 72U;
+            ob_prim_kinds[p_225] = 46U;
         }
-        p_226 = primitive_number_named("floatDiv");
+        p_226 = primitive_number_named("intBitOr");
         if ((p_226 > 0) && (p_226 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_226] = 73U;
+            ob_prim_kinds[p_226] = 47U;
         }
-        p_227 = primitive_number_named("floatSqrt");
+        p_227 = primitive_number_named("intMod");
         if ((p_227 > 0) && (p_227 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_227] = 8U;
+            ob_prim_kinds[p_227] = 42U;
         }
-        p_228 = primitive_number_named("basicNew");
+        p_228 = primitive_number_named("intBitXor");
         if ((p_228 > 0) && (p_228 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_228] = 9U;
+            ob_prim_kinds[p_228] = 43U;
         }
-        p_229 = primitive_number_named("basicNew:");
+        p_229 = primitive_number_named("intBitShift");
         if ((p_229 > 0) && (p_229 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_229] = 10U;
+            ob_prim_kinds[p_229] = 44U;
         }
-        p_230 = primitive_number_named("closureValue");
+        p_230 = primitive_number_named("intFloorDiv");
         if ((p_230 > 0) && (p_230 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_230] = 11U;
+            ob_prim_kinds[p_230] = 45U;
         }
-        p_231 = primitive_number_named("replaceFromToWithStartingAt");
+        p_231 = primitive_number_named("intQuo");
         if ((p_231 > 0) && (p_231 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_231] = 14U;
+            ob_prim_kinds[p_231] = 48U;
         }
-        p_232 = primitive_number_named("stringHash");
+        p_232 = primitive_number_named("intRem");
         if ((p_232 > 0) && (p_232 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_232] = 15U;
+            ob_prim_kinds[p_232] = 49U;
         }
-        p_233 = primitive_number_named("stringCompare");
+        p_233 = primitive_number_named("charValue");
         if ((p_233 > 0) && (p_233 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_233] = 16U;
+            ob_prim_kinds[p_233] = 12U;
+        }
+        p_234 = primitive_number_named("charFromValue");
+        if ((p_234 > 0) && (p_234 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_234] = 13U;
+        }
+        p_235 = primitive_number_named("floatAdd");
+        if ((p_235 > 0) && (p_235 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_235] = 64U;
+        }
+        p_236 = primitive_number_named("floatSub");
+        if ((p_236 > 0) && (p_236 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_236] = 65U;
+        }
+        p_237 = primitive_number_named("floatLess");
+        if ((p_237 > 0) && (p_237 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_237] = 66U;
+        }
+        p_238 = primitive_number_named("floatGreater");
+        if ((p_238 > 0) && (p_238 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_238] = 67U;
+        }
+        p_239 = primitive_number_named("floatLessEq");
+        if ((p_239 > 0) && (p_239 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_239] = 68U;
+        }
+        p_240 = primitive_number_named("floatGreaterEq");
+        if ((p_240 > 0) && (p_240 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_240] = 69U;
+        }
+        p_241 = primitive_number_named("floatEq");
+        if ((p_241 > 0) && (p_241 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_241] = 70U;
+        }
+        p_242 = primitive_number_named("floatNotEq");
+        if ((p_242 > 0) && (p_242 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_242] = 71U;
+        }
+        p_243 = primitive_number_named("floatMul");
+        if ((p_243 > 0) && (p_243 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_243] = 72U;
+        }
+        p_244 = primitive_number_named("floatDiv");
+        if ((p_244 > 0) && (p_244 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_244] = 73U;
+        }
+        p_245 = primitive_number_named("floatSqrt");
+        if ((p_245 > 0) && (p_245 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_245] = 8U;
+        }
+        p_246 = primitive_number_named("basicNew");
+        if ((p_246 > 0) && (p_246 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_246] = 9U;
+        }
+        p_247 = primitive_number_named("basicNew:");
+        if ((p_247 > 0) && (p_247 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_247] = 10U;
+        }
+        p_248 = primitive_number_named("closureValue");
+        if ((p_248 > 0) && (p_248 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_248] = 11U;
+        }
+        p_249 = primitive_number_named("replaceFromToWithStartingAt");
+        if ((p_249 > 0) && (p_249 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_249] = 14U;
+        }
+        p_250 = primitive_number_named("stringHash");
+        if ((p_250 > 0) && (p_250 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_250] = 15U;
+        }
+        p_251 = primitive_number_named("stringCompare");
+        if ((p_251 > 0) && (p_251 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_251] = 16U;
         }
     }
-    if ((p_190 <= 0) || (p_190 >= OPT_MAX_PRIM)) {
+    if ((p_208 <= 0) || (p_208 >= OPT_MAX_PRIM)) {
         r_prim_kind_of_5 = 0;
         goto exit_prim_kind_of_5;
     }
-    r_prim_kind_of_5 = (int32_t)ob_prim_kinds[p_190];
+    r_prim_kind_of_5 = (int32_t)ob_prim_kinds[p_208];
 exit_prim_kind_of_5:;
     r_prim_kind_of_5; }) == OPK_CLOSURE; }))) {
         r_send_resolved_2 = ({
     k_3 = -1;
-    o_17 = object_memory_special(SO_SPECIAL_SELECTORS);
-    if (*(uint64_t *)(o_17 + 16 + 168) == sel) {
+    o_29 = object_memory_special(SO_SPECIAL_SELECTORS);
+    if (*(uint64_t *)(o_29 + 16 + 168) == sel) {
         k_3 = 21;
     }
-    o_18 = object_memory_special(SO_SPECIAL_SELECTORS);
-    if (*(uint64_t *)(o_18 + 16 + 176) == sel) {
+    o_30 = object_memory_special(SO_SPECIAL_SELECTORS);
+    if (*(uint64_t *)(o_30 + 16 + 176) == sel) {
         k_3 = 22;
     }
-    o_19 = object_memory_special(SO_SPECIAL_SELECTORS);
-    if (*(uint64_t *)(o_19 + 16 + 240) == sel) {
+    o_31 = object_memory_special(SO_SPECIAL_SELECTORS);
+    if (*(uint64_t *)(o_31 + 16 + 240) == sel) {
         k_3 = 30;
     }
     if (k_3 < 0) {
@@ -14837,8 +17207,20 @@ exit_prim_kind_of_5:;
             (opt_nodes + n_68)->aux2 = (opt_nodes + n_68)->aux2 | SI_PERFORMED;
         }
         m_11 = (opt_acts + a)->method;
-        o_20 = *(uint64_t *)(m_11 + 16 + 24);
-        op_7 = ((uint8_t *)(o_20 + 16))[pc];
+        o_32 = ({
+    b_7 = *(uint64_t *)(m_11 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_7 = ({
+    p_252 = b_7;
+    while (((p_252 & 7) == 0) && (((*(uint64_t *)(p_252 + 8)) & FWD_TAG) != 0)) {
+        p_252 = (*(uint64_t *)(p_252 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_19 = p_252;
+    r_follow_19; });
+    }
+    r_bytecodes_of_7 = b_7;
+    r_bytecodes_of_7; });
+        op_7 = ((uint8_t *)(o_32 + 16))[pc];
         (opt_nodes + n_68)->state = state_act(a, (int32_t)(pc + ({
     if (op_7 < 0x68) {
         r_length_of_7 = 1;
@@ -14944,8 +17326,20 @@ exit_length_of_7:;
         (opt_nodes + n_73)->aux2 = (opt_nodes + n_73)->aux2 | SI_PERFORMED;
     }
     m_12 = (opt_acts + a)->method;
-    o_21 = *(uint64_t *)(m_12 + 16 + 24);
-    op_8 = ((uint8_t *)(o_21 + 16))[pc];
+    o_33 = ({
+    b_8 = *(uint64_t *)(m_12 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_8 = ({
+    p_253 = b_8;
+    while (((p_253 & 7) == 0) && (((*(uint64_t *)(p_253 + 8)) & FWD_TAG) != 0)) {
+        p_253 = (*(uint64_t *)(p_253 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_20 = p_253;
+    r_follow_20; });
+    }
+    r_bytecodes_of_8 = b_8;
+    r_bytecodes_of_8; });
+    op_8 = ((uint8_t *)(o_33 + 16))[pc];
     (opt_nodes + n_73)->state = state_act(a, (int32_t)(pc + ({
     if (op_8 < 0x68) {
         r_length_of_8 = 1;
@@ -15029,192 +17423,192 @@ exit_block_call_2:;
         goto exit_send_resolved_2;
     }
     if (((jit_flags & JIT_FLAG_PRIMS) != 0) && ({
-    p_235 = ({
-    p_234 = *(uint64_t *)(m_9 + 16 + 56);
-    r_method_primitive_12 = (p_234 & 1) != 0 ? (int32_t)((((int64_t)p_234) >> 1) & CM_PRIM_MASK) : 0;
+    p_255 = ({
+    p_254 = *(uint64_t *)(m_9 + 16 + 56);
+    r_method_primitive_12 = (p_254 & 1) != 0 ? (int32_t)((((int64_t)p_254) >> 1) & CM_PRIM_MASK) : 0;
     r_method_primitive_12; });
     if (!((({
     if (!ob_prims_known) {
         ob_prims_known = true;
         memset(ob_prim_kinds, 0, OPT_MAX_PRIM);
-        p_236 = primitive_number_named("at");
-        if ((p_236 > 0) && (p_236 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_236] = 1U;
-        }
-        p_237 = primitive_number_named("atPut");
-        if ((p_237 > 0) && (p_237 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_237] = 2U;
-        }
-        p_238 = primitive_number_named("basicSize");
-        if ((p_238 > 0) && (p_238 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_238] = 3U;
-        }
-        p_239 = primitive_number_named("stringAt");
-        if ((p_239 > 0) && (p_239 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_239] = 4U;
-        }
-        p_240 = primitive_number_named("stringAtPut");
-        if ((p_240 > 0) && (p_240 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_240] = 5U;
-        }
-        p_241 = primitive_number_named("class");
-        if ((p_241 > 0) && (p_241 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_241] = 6U;
-        }
-        p_242 = primitive_number_named("identical");
-        if ((p_242 > 0) && (p_242 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_242] = 7U;
-        }
-        p_243 = primitive_number_named("intAdd");
-        if ((p_243 > 0) && (p_243 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_243] = 32U;
-        }
-        p_244 = primitive_number_named("intSub");
-        if ((p_244 > 0) && (p_244 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_244] = 33U;
-        }
-        p_245 = primitive_number_named("intLess");
-        if ((p_245 > 0) && (p_245 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_245] = 34U;
-        }
-        p_246 = primitive_number_named("intGreater");
-        if ((p_246 > 0) && (p_246 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_246] = 35U;
-        }
-        p_247 = primitive_number_named("intLessEq");
-        if ((p_247 > 0) && (p_247 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_247] = 36U;
-        }
-        p_248 = primitive_number_named("intGreaterEq");
-        if ((p_248 > 0) && (p_248 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_248] = 37U;
-        }
-        p_249 = primitive_number_named("intEq");
-        if ((p_249 > 0) && (p_249 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_249] = 38U;
-        }
-        p_250 = primitive_number_named("intNotEq");
-        if ((p_250 > 0) && (p_250 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_250] = 39U;
-        }
-        p_251 = primitive_number_named("intMul");
-        if ((p_251 > 0) && (p_251 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_251] = 40U;
-        }
-        p_252 = primitive_number_named("intBitAnd");
-        if ((p_252 > 0) && (p_252 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_252] = 46U;
-        }
-        p_253 = primitive_number_named("intBitOr");
-        if ((p_253 > 0) && (p_253 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_253] = 47U;
-        }
-        p_254 = primitive_number_named("intMod");
-        if ((p_254 > 0) && (p_254 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_254] = 42U;
-        }
-        p_255 = primitive_number_named("intBitXor");
-        if ((p_255 > 0) && (p_255 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_255] = 43U;
-        }
-        p_256 = primitive_number_named("intBitShift");
+        p_256 = primitive_number_named("at");
         if ((p_256 > 0) && (p_256 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_256] = 44U;
+            ob_prim_kinds[p_256] = 1U;
         }
-        p_257 = primitive_number_named("intFloorDiv");
+        p_257 = primitive_number_named("atPut");
         if ((p_257 > 0) && (p_257 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_257] = 45U;
+            ob_prim_kinds[p_257] = 2U;
         }
-        p_258 = primitive_number_named("intQuo");
+        p_258 = primitive_number_named("basicSize");
         if ((p_258 > 0) && (p_258 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_258] = 48U;
+            ob_prim_kinds[p_258] = 3U;
         }
-        p_259 = primitive_number_named("intRem");
+        p_259 = primitive_number_named("stringAt");
         if ((p_259 > 0) && (p_259 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_259] = 49U;
+            ob_prim_kinds[p_259] = 4U;
         }
-        p_260 = primitive_number_named("charValue");
+        p_260 = primitive_number_named("stringAtPut");
         if ((p_260 > 0) && (p_260 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_260] = 12U;
+            ob_prim_kinds[p_260] = 5U;
         }
-        p_261 = primitive_number_named("charFromValue");
+        p_261 = primitive_number_named("class");
         if ((p_261 > 0) && (p_261 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_261] = 13U;
+            ob_prim_kinds[p_261] = 6U;
         }
-        p_262 = primitive_number_named("floatAdd");
+        p_262 = primitive_number_named("identical");
         if ((p_262 > 0) && (p_262 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_262] = 64U;
+            ob_prim_kinds[p_262] = 7U;
         }
-        p_263 = primitive_number_named("floatSub");
+        p_263 = primitive_number_named("intAdd");
         if ((p_263 > 0) && (p_263 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_263] = 65U;
+            ob_prim_kinds[p_263] = 32U;
         }
-        p_264 = primitive_number_named("floatLess");
+        p_264 = primitive_number_named("intSub");
         if ((p_264 > 0) && (p_264 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_264] = 66U;
+            ob_prim_kinds[p_264] = 33U;
         }
-        p_265 = primitive_number_named("floatGreater");
+        p_265 = primitive_number_named("intLess");
         if ((p_265 > 0) && (p_265 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_265] = 67U;
+            ob_prim_kinds[p_265] = 34U;
         }
-        p_266 = primitive_number_named("floatLessEq");
+        p_266 = primitive_number_named("intGreater");
         if ((p_266 > 0) && (p_266 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_266] = 68U;
+            ob_prim_kinds[p_266] = 35U;
         }
-        p_267 = primitive_number_named("floatGreaterEq");
+        p_267 = primitive_number_named("intLessEq");
         if ((p_267 > 0) && (p_267 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_267] = 69U;
+            ob_prim_kinds[p_267] = 36U;
         }
-        p_268 = primitive_number_named("floatEq");
+        p_268 = primitive_number_named("intGreaterEq");
         if ((p_268 > 0) && (p_268 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_268] = 70U;
+            ob_prim_kinds[p_268] = 37U;
         }
-        p_269 = primitive_number_named("floatNotEq");
+        p_269 = primitive_number_named("intEq");
         if ((p_269 > 0) && (p_269 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_269] = 71U;
+            ob_prim_kinds[p_269] = 38U;
         }
-        p_270 = primitive_number_named("floatMul");
+        p_270 = primitive_number_named("intNotEq");
         if ((p_270 > 0) && (p_270 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_270] = 72U;
+            ob_prim_kinds[p_270] = 39U;
         }
-        p_271 = primitive_number_named("floatDiv");
+        p_271 = primitive_number_named("intMul");
         if ((p_271 > 0) && (p_271 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_271] = 73U;
+            ob_prim_kinds[p_271] = 40U;
         }
-        p_272 = primitive_number_named("floatSqrt");
+        p_272 = primitive_number_named("intBitAnd");
         if ((p_272 > 0) && (p_272 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_272] = 8U;
+            ob_prim_kinds[p_272] = 46U;
         }
-        p_273 = primitive_number_named("basicNew");
+        p_273 = primitive_number_named("intBitOr");
         if ((p_273 > 0) && (p_273 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_273] = 9U;
+            ob_prim_kinds[p_273] = 47U;
         }
-        p_274 = primitive_number_named("basicNew:");
+        p_274 = primitive_number_named("intMod");
         if ((p_274 > 0) && (p_274 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_274] = 10U;
+            ob_prim_kinds[p_274] = 42U;
         }
-        p_275 = primitive_number_named("closureValue");
+        p_275 = primitive_number_named("intBitXor");
         if ((p_275 > 0) && (p_275 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_275] = 11U;
+            ob_prim_kinds[p_275] = 43U;
         }
-        p_276 = primitive_number_named("replaceFromToWithStartingAt");
+        p_276 = primitive_number_named("intBitShift");
         if ((p_276 > 0) && (p_276 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_276] = 14U;
+            ob_prim_kinds[p_276] = 44U;
         }
-        p_277 = primitive_number_named("stringHash");
+        p_277 = primitive_number_named("intFloorDiv");
         if ((p_277 > 0) && (p_277 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_277] = 15U;
+            ob_prim_kinds[p_277] = 45U;
         }
-        p_278 = primitive_number_named("stringCompare");
+        p_278 = primitive_number_named("intQuo");
         if ((p_278 > 0) && (p_278 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_278] = 16U;
+            ob_prim_kinds[p_278] = 48U;
+        }
+        p_279 = primitive_number_named("intRem");
+        if ((p_279 > 0) && (p_279 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_279] = 49U;
+        }
+        p_280 = primitive_number_named("charValue");
+        if ((p_280 > 0) && (p_280 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_280] = 12U;
+        }
+        p_281 = primitive_number_named("charFromValue");
+        if ((p_281 > 0) && (p_281 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_281] = 13U;
+        }
+        p_282 = primitive_number_named("floatAdd");
+        if ((p_282 > 0) && (p_282 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_282] = 64U;
+        }
+        p_283 = primitive_number_named("floatSub");
+        if ((p_283 > 0) && (p_283 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_283] = 65U;
+        }
+        p_284 = primitive_number_named("floatLess");
+        if ((p_284 > 0) && (p_284 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_284] = 66U;
+        }
+        p_285 = primitive_number_named("floatGreater");
+        if ((p_285 > 0) && (p_285 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_285] = 67U;
+        }
+        p_286 = primitive_number_named("floatLessEq");
+        if ((p_286 > 0) && (p_286 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_286] = 68U;
+        }
+        p_287 = primitive_number_named("floatGreaterEq");
+        if ((p_287 > 0) && (p_287 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_287] = 69U;
+        }
+        p_288 = primitive_number_named("floatEq");
+        if ((p_288 > 0) && (p_288 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_288] = 70U;
+        }
+        p_289 = primitive_number_named("floatNotEq");
+        if ((p_289 > 0) && (p_289 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_289] = 71U;
+        }
+        p_290 = primitive_number_named("floatMul");
+        if ((p_290 > 0) && (p_290 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_290] = 72U;
+        }
+        p_291 = primitive_number_named("floatDiv");
+        if ((p_291 > 0) && (p_291 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_291] = 73U;
+        }
+        p_292 = primitive_number_named("floatSqrt");
+        if ((p_292 > 0) && (p_292 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_292] = 8U;
+        }
+        p_293 = primitive_number_named("basicNew");
+        if ((p_293 > 0) && (p_293 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_293] = 9U;
+        }
+        p_294 = primitive_number_named("basicNew:");
+        if ((p_294 > 0) && (p_294 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_294] = 10U;
+        }
+        p_295 = primitive_number_named("closureValue");
+        if ((p_295 > 0) && (p_295 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_295] = 11U;
+        }
+        p_296 = primitive_number_named("replaceFromToWithStartingAt");
+        if ((p_296 > 0) && (p_296 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_296] = 14U;
+        }
+        p_297 = primitive_number_named("stringHash");
+        if ((p_297 > 0) && (p_297 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_297] = 15U;
+        }
+        p_298 = primitive_number_named("stringCompare");
+        if ((p_298 > 0) && (p_298 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_298] = 16U;
         }
     }
-    if ((p_235 <= 0) || (p_235 >= OPT_MAX_PRIM)) {
+    if ((p_255 <= 0) || (p_255 >= OPT_MAX_PRIM)) {
         r_prim_kind_of_6 = 0;
         goto exit_prim_kind_of_6;
     }
-    r_prim_kind_of_6 = (int32_t)ob_prim_kinds[p_235];
+    r_prim_kind_of_6 = (int32_t)ob_prim_kinds[p_255];
 exit_prim_kind_of_6:;
     r_prim_kind_of_6; }) == OPK_REPLACE) && (argc == 4))) {
         r_replace_2 = false;
@@ -15274,8 +17668,20 @@ exit_prim_kind_of_6:;
         (opt_nodes + n_80)->aux2 = (opt_nodes + n_80)->aux2 | SI_PERFORMED;
     }
     m_13 = (opt_acts + a)->method;
-    o_22 = *(uint64_t *)(m_13 + 16 + 24);
-    op_9 = ((uint8_t *)(o_22 + 16))[pc];
+    o_34 = ({
+    b_9 = *(uint64_t *)(m_13 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_9 = ({
+    p_299 = b_9;
+    while (((p_299 & 7) == 0) && (((*(uint64_t *)(p_299 + 8)) & FWD_TAG) != 0)) {
+        p_299 = (*(uint64_t *)(p_299 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_21 = p_299;
+    r_follow_21; });
+    }
+    r_bytecodes_of_9 = b_9;
+    r_bytecodes_of_9; });
+    op_9 = ((uint8_t *)(o_34 + 16))[pc];
     (opt_nodes + n_80)->state = state_act(a, (int32_t)(pc + ({
     if (op_9 < 0x68) {
         r_length_of_9 = 1;
@@ -15366,11 +17772,11 @@ exit_replace_2:;
         goto exit_send_resolved_2;
     }
     if ((({
-    p_279 = *(uint64_t *)(m_9 + 16 + 56);
-    r_method_primitive_13 = (p_279 & 1) != 0 ? (int32_t)((((int64_t)p_279) >> 1) & CM_PRIM_MASK) : 0;
+    p_300 = *(uint64_t *)(m_9 + 16 + 56);
+    r_method_primitive_13 = (p_300 & 1) != 0 ? (int32_t)((((int64_t)p_300) >> 1) & CM_PRIM_MASK) : 0;
     r_method_primitive_13; }) != 0) && (((jit_flags & JIT_FLAG_PRIMS) != 0) && inline_primitive(({
-    p_280 = *(uint64_t *)(m_9 + 16 + 56);
-    r_method_primitive_14 = (p_280 & 1) != 0 ? (int32_t)((((int64_t)p_280) >> 1) & CM_PRIM_MASK) : 0;
+    p_301 = *(uint64_t *)(m_9 + 16 + 56);
+    r_method_primitive_14 = (p_301 & 1) != 0 ? (int32_t)((((int64_t)p_301) >> 1) & CM_PRIM_MASK) : 0;
     r_method_primitive_14; }), cls, argc, pc, a, r))) {
         r_send_resolved_2 = true;
         goto exit_send_resolved_2;
@@ -15409,8 +17815,20 @@ exit_replace_2:;
         (opt_nodes + n_86)->aux2 = (opt_nodes + n_86)->aux2 | SI_PERFORMED;
     }
     m_14 = (opt_acts + a)->method;
-    o_23 = *(uint64_t *)(m_14 + 16 + 24);
-    op_10 = ((uint8_t *)(o_23 + 16))[pc];
+    o_35 = ({
+    b_10 = *(uint64_t *)(m_14 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_10 = ({
+    p_302 = b_10;
+    while (((p_302 & 7) == 0) && (((*(uint64_t *)(p_302 + 8)) & FWD_TAG) != 0)) {
+        p_302 = (*(uint64_t *)(p_302 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_22 = p_302;
+    r_follow_22; });
+    }
+    r_bytecodes_of_10 = b_10;
+    r_bytecodes_of_10; });
+    op_10 = ((uint8_t *)(o_35 + 16))[pc];
     (opt_nodes + n_86)->state = state_act(a, (int32_t)(pc + ({
     if (op_10 < 0x68) {
         r_length_of_10 = 1;
@@ -15523,8 +17941,20 @@ exit_send_2:;
                 (opt_nodes + n_91)->aux2 = (opt_nodes + n_91)->aux2 | SI_PERFORMED;
             }
             m_15 = (opt_acts + a)->method;
-            o_24 = *(uint64_t *)(m_15 + 16 + 24);
-            op_11 = ((uint8_t *)(o_24 + 16))[pc];
+            o_36 = ({
+    b_11 = *(uint64_t *)(m_15 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_11 = ({
+    p_303 = b_11;
+    while (((p_303 & 7) == 0) && (((*(uint64_t *)(p_303 + 8)) & FWD_TAG) != 0)) {
+        p_303 = (*(uint64_t *)(p_303 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_23 = p_303;
+    r_follow_23; });
+    }
+    r_bytecodes_of_11 = b_11;
+    r_bytecodes_of_11; });
+            op_11 = ((uint8_t *)(o_36 + 16))[pc];
             (opt_nodes + n_91)->state = state_act(a, (int32_t)(pc + ({
     if (op_11 < 0x68) {
         r_length_of_11 = 1;
@@ -15633,8 +18063,20 @@ exit_length_of_11:;
             (opt_nodes + n_96)->aux2 = (opt_nodes + n_96)->aux2 | SI_PERFORMED;
         }
         m_16 = (opt_acts + a)->method;
-        o_25 = *(uint64_t *)(m_16 + 16 + 24);
-        op_12 = ((uint8_t *)(o_25 + 16))[pc];
+        o_37 = ({
+    b_12 = *(uint64_t *)(m_16 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_12 = ({
+    p_304 = b_12;
+    while (((p_304 & 7) == 0) && (((*(uint64_t *)(p_304 + 8)) & FWD_TAG) != 0)) {
+        p_304 = (*(uint64_t *)(p_304 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_24 = p_304;
+    r_follow_24; });
+    }
+    r_bytecodes_of_12 = b_12;
+    r_bytecodes_of_12; });
+        op_12 = ((uint8_t *)(o_37 + 16))[pc];
         (opt_nodes + n_96)->state = state_act(a, (int32_t)(pc + ({
     if (op_12 < 0x68) {
         r_length_of_12 = 1;
@@ -15731,6 +18173,9 @@ static oop known_object(int32_t v)
 {
     int32_t n;
     opt_node *nd;
+    oop o;
+    oop r_follow;
+    oop p;
     oop c;
     if (ob_frame == NULL) {
         return 0;
@@ -15738,7 +18183,14 @@ static oop known_object(int32_t v)
     n = live_value_of(v);
     nd = opt_nodes + n;
     if (((int32_t)nd->op == O_PARAM) && ((nd->aux >= 0) && (nd->aux < (ob_valid_slots < 64 ? ob_valid_slots : 64)))) {
-        return ob_frame->fp[nd->aux];
+        o = ob_frame->fp[nd->aux];
+        return ({
+    p = o;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
     }
     if (((int32_t)nd->op == O_GUARDCLASS) || (((int32_t)nd->op == O_GUARDCLOSURE) || ((int32_t)nd->op == O_CAST))) {
         return known_object(nd->a);
@@ -15761,7 +18213,13 @@ static oop known_outer_temp(int64_t i, int32_t lv, oop c)
     uint64_t cl;
     uint64_t s;
     frame *g;
+    oop o;
+    oop r_follow;
+    oop p;
     int64_t i_2;
+    uint64_t o_2;
+    uint64_t r_follow_2;
+    uint64_t p_2;
     if (i >= 32) {
         return 0;
     }
@@ -15785,13 +18243,27 @@ static oop known_outer_temp(int64_t i, int32_t lv, oop c)
         if (i >= g->sp) {
             return 0;
         }
-        return g->fp[i];
+        o = g->fp[i];
+        return ({
+    p = o;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
     }
     if (!(CTX_FIXED + i < (uint32_t)*(uint64_t *)ctx)) {
         return 0;
     }
     i_2 = CTX_FIXED + i;
-    return *(uint64_t *)(ctx + 16 + 8 * i_2);
+    o_2 = *(uint64_t *)(ctx + 16 + 8 * i_2);
+    return ({
+    p_2 = o_2;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)(p_2 + 8)) & FWD_TAG) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_2;
+    r_follow_2; });
 }
 
 /* OptBuilder>>liveValueOf: */
@@ -15868,6 +18340,7 @@ static bool monomorphic_send(uint64_t sel, int32_t rcv, oop cls, int32_t argc, i
     int32_t n;
     int32_t v;
     bool r_send_resolved;
+    bool r_note_dependency;
     int32_t i;
     int32_t var;
     int32_t r_add_3;
@@ -15936,6 +18409,9 @@ static bool monomorphic_send(uint64_t sel, int32_t rcv, oop cls, int32_t argc, i
     int64_t kind_2;
     uint64_t inst;
     oop r_class_of;
+    uint64_t r_follow;
+    uint64_t p_49;
+    uint64_t o;
     uint64_t fo;
     int64_t spec;
     int64_t isize;
@@ -15951,7 +18427,11 @@ static bool monomorphic_send(uint64_t sel, int32_t rcv, oop cls, int32_t argc, i
     int32_t var_3;
     int32_t v_2;
     oop m_2;
-    uint64_t o;
+    uint64_t r_bytecodes_of;
+    uint64_t b;
+    uint64_t r_follow_2;
+    uint64_t p_50;
+    uint64_t o_2;
     uint8_t op;
     int64_t r_length_of;
     int32_t var_4;
@@ -15961,11 +18441,9 @@ static bool monomorphic_send(uint64_t sel, int32_t rcv, oop cls, int32_t argc, i
     int32_t n_15;
     int32_t n_10;
     int32_t r_method_primitive_4;
-    uint64_t p_49;
-    int32_t p_50;
+    uint64_t p_51;
+    int32_t p_52;
     int64_t r_prim_kind_of_2;
-    int64_t p_51;
-    int64_t p_52;
     int64_t p_53;
     int64_t p_54;
     int64_t p_55;
@@ -16007,11 +18485,13 @@ static bool monomorphic_send(uint64_t sel, int32_t rcv, oop cls, int32_t argc, i
     int64_t p_91;
     int64_t p_92;
     int64_t p_93;
+    int64_t p_94;
+    int64_t p_95;
     bool r_block_call;
     int64_t k;
-    oop o_2;
     oop o_3;
     oop o_4;
+    oop o_5;
     int32_t r_add_6;
     int32_t n_18;
     int32_t n_17;
@@ -16022,7 +18502,11 @@ static bool monomorphic_send(uint64_t sel, int32_t rcv, oop cls, int32_t argc, i
     int32_t var_5;
     int32_t v_3;
     oop m_3;
-    uint64_t o_5;
+    uint64_t r_bytecodes_of_2;
+    uint64_t b_2;
+    uint64_t r_follow_3;
+    uint64_t p_96;
+    uint64_t o_6;
     uint8_t op_2;
     int64_t r_length_of_2;
     int32_t var_6;
@@ -16041,7 +18525,11 @@ static bool monomorphic_send(uint64_t sel, int32_t rcv, oop cls, int32_t argc, i
     int32_t var_7;
     int32_t v_4;
     oop m_4;
-    uint64_t o_6;
+    uint64_t r_bytecodes_of_3;
+    uint64_t b_3;
+    uint64_t r_follow_4;
+    uint64_t p_97;
+    uint64_t o_7;
     uint8_t op_3;
     int64_t r_length_of_3;
     int32_t var_8;
@@ -16052,13 +18540,9 @@ static bool monomorphic_send(uint64_t sel, int32_t rcv, oop cls, int32_t argc, i
     int32_t n_16;
     bool r_replace;
     int32_t r_method_primitive_5;
-    uint64_t p_94;
-    int32_t p_95;
+    uint64_t p_98;
+    int32_t p_99;
     int64_t r_prim_kind_of_3;
-    int64_t p_96;
-    int64_t p_97;
-    int64_t p_98;
-    int64_t p_99;
     int64_t p_100;
     int64_t p_101;
     int64_t p_102;
@@ -16098,6 +18582,10 @@ static bool monomorphic_send(uint64_t sel, int32_t rcv, oop cls, int32_t argc, i
     int64_t p_136;
     int64_t p_137;
     int64_t p_138;
+    int64_t p_139;
+    int64_t p_140;
+    int64_t p_141;
+    int64_t p_142;
     uint64_t fo_2;
     int64_t spec_2;
     int64_t fl;
@@ -16114,7 +18602,11 @@ static bool monomorphic_send(uint64_t sel, int32_t rcv, oop cls, int32_t argc, i
     int32_t var_9;
     int32_t v_5;
     oop m_5;
-    uint64_t o_7;
+    uint64_t r_bytecodes_of_4;
+    uint64_t b_4;
+    uint64_t r_follow_5;
+    uint64_t p_143;
+    uint64_t o_8;
     uint8_t op_4;
     int64_t r_length_of_4;
     int32_t var_10;
@@ -16125,9 +18617,9 @@ static bool monomorphic_send(uint64_t sel, int32_t rcv, oop cls, int32_t argc, i
     int32_t n_28;
     int32_t n_27;
     int32_t r_method_primitive_6;
-    uint64_t p_139;
+    uint64_t p_144;
     int32_t r_method_primitive_7;
-    uint64_t p_140;
+    uint64_t p_145;
     int kind_4;
     int32_t r_call_selector_4;
     int32_t r_add_12;
@@ -16140,7 +18632,11 @@ static bool monomorphic_send(uint64_t sel, int32_t rcv, oop cls, int32_t argc, i
     int32_t var_11;
     int32_t v_6;
     oop m_6;
-    uint64_t o_8;
+    uint64_t r_bytecodes_of_5;
+    uint64_t b_5;
+    uint64_t r_follow_6;
+    uint64_t p_146;
+    uint64_t o_9;
     uint8_t op_5;
     int64_t r_length_of_5;
     int32_t var_12;
@@ -16204,17 +18700,32 @@ exit_type:;
 exit_guard:;
     r_guard; }) : rcv;
     return ({
+    if (!({
     for (i = 0; i <= ob_dep_count - 1; i++) {
         if (ob_deps[i] == sel) {
+            r_note_dependency = true;
             goto exit_note_dependency;
         }
     }
     if (ob_dep_count >= OPT_MAX_DEPS) {
+        r_note_dependency = false;
         goto exit_note_dependency;
     }
     ob_deps[ob_dep_count] = sel;
     ob_dep_count = ob_dep_count + 1;
+    r_note_dependency = true;
 exit_note_dependency:;
+    r_note_dependency; })) {
+        if ((!ob_bailed) && (getenv("SAMALTAK_OPT_TRACE") != NULL)) {
+            fprintf(stderr, "opt: bail at pc %d of act %d\n", opt_cur_pc, opt_cur_act);
+        }
+        if ((!ob_bailed) && ((ob_foreign_depth > 0) && (ob_no_foreign_count < 8))) {
+            ob_no_foreign_m[ob_no_foreign_count] = ob_foreign_m[ob_foreign_depth - 1];
+            ob_no_foreign_s[ob_no_foreign_count] = ob_foreign_s[ob_foreign_depth - 1];
+            ob_no_foreign_count = ob_no_foreign_count + 1;
+        }
+        ob_bailed = true;
+    }
     var = (opt_acts + a)->var_base + r;
     if ((var < OPT_MAX_VARS) && (ob_arg_flags[var] == 2)) {
         n_5 = ({
@@ -16464,7 +18975,14 @@ exit_prim_kind_of:;
         goto exit_class_of;
     }
     if ((inst & 7) == 0) {
-        r_class_of = *(uint64_t *)(inst + 8);
+        o = ({
+    p_49 = inst;
+    while (((p_49 & 7) == 0) && (((*(uint64_t *)(p_49 + 8)) & FWD_TAG) != 0)) {
+        p_49 = (*(uint64_t *)(p_49 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p_49;
+    r_follow; });
+        r_class_of = *(uint64_t *)(o + 8);
         goto exit_class_of;
     }
     if ((inst & 7) == 2) {
@@ -16529,8 +19047,20 @@ exit_class_of:;
         (opt_nodes + n_11)->aux2 = (opt_nodes + n_11)->aux2 | SI_PERFORMED;
     }
     m_2 = (opt_acts + a)->method;
-    o = *(uint64_t *)(m_2 + 16 + 24);
-    op = ((uint8_t *)(o + 16))[pc];
+    o_2 = ({
+    b = *(uint64_t *)(m_2 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b = ({
+    p_50 = b;
+    while (((p_50 & 7) == 0) && (((*(uint64_t *)(p_50 + 8)) & FWD_TAG) != 0)) {
+        p_50 = (*(uint64_t *)(p_50 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_50;
+    r_follow_2; });
+    }
+    r_bytecodes_of = b;
+    r_bytecodes_of; });
+    op = ((uint8_t *)(o_2 + 16))[pc];
     (opt_nodes + n_11)->state = state_act(a, (int32_t)(pc + ({
     if (op < 0x68) {
         r_length_of = 1;
@@ -16618,206 +19148,206 @@ exit_allocate:;
         goto exit_send_resolved;
     }
     if ((cls == cls_block) && (((jit_flags & JIT_FLAG_CALLS) != 0) && ({
-    p_50 = ({
-    p_49 = *(uint64_t *)(m + 16 + 56);
-    r_method_primitive_4 = (p_49 & 1) != 0 ? (int32_t)((((int64_t)p_49) >> 1) & CM_PRIM_MASK) : 0;
+    p_52 = ({
+    p_51 = *(uint64_t *)(m + 16 + 56);
+    r_method_primitive_4 = (p_51 & 1) != 0 ? (int32_t)((((int64_t)p_51) >> 1) & CM_PRIM_MASK) : 0;
     r_method_primitive_4; });
     ({
     if (!ob_prims_known) {
         ob_prims_known = true;
         memset(ob_prim_kinds, 0, OPT_MAX_PRIM);
-        p_51 = primitive_number_named("at");
-        if ((p_51 > 0) && (p_51 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_51] = 1U;
-        }
-        p_52 = primitive_number_named("atPut");
-        if ((p_52 > 0) && (p_52 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_52] = 2U;
-        }
-        p_53 = primitive_number_named("basicSize");
+        p_53 = primitive_number_named("at");
         if ((p_53 > 0) && (p_53 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_53] = 3U;
+            ob_prim_kinds[p_53] = 1U;
         }
-        p_54 = primitive_number_named("stringAt");
+        p_54 = primitive_number_named("atPut");
         if ((p_54 > 0) && (p_54 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_54] = 4U;
+            ob_prim_kinds[p_54] = 2U;
         }
-        p_55 = primitive_number_named("stringAtPut");
+        p_55 = primitive_number_named("basicSize");
         if ((p_55 > 0) && (p_55 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_55] = 5U;
+            ob_prim_kinds[p_55] = 3U;
         }
-        p_56 = primitive_number_named("class");
+        p_56 = primitive_number_named("stringAt");
         if ((p_56 > 0) && (p_56 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_56] = 6U;
+            ob_prim_kinds[p_56] = 4U;
         }
-        p_57 = primitive_number_named("identical");
+        p_57 = primitive_number_named("stringAtPut");
         if ((p_57 > 0) && (p_57 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_57] = 7U;
+            ob_prim_kinds[p_57] = 5U;
         }
-        p_58 = primitive_number_named("intAdd");
+        p_58 = primitive_number_named("class");
         if ((p_58 > 0) && (p_58 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_58] = 32U;
+            ob_prim_kinds[p_58] = 6U;
         }
-        p_59 = primitive_number_named("intSub");
+        p_59 = primitive_number_named("identical");
         if ((p_59 > 0) && (p_59 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_59] = 33U;
+            ob_prim_kinds[p_59] = 7U;
         }
-        p_60 = primitive_number_named("intLess");
+        p_60 = primitive_number_named("intAdd");
         if ((p_60 > 0) && (p_60 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_60] = 34U;
+            ob_prim_kinds[p_60] = 32U;
         }
-        p_61 = primitive_number_named("intGreater");
+        p_61 = primitive_number_named("intSub");
         if ((p_61 > 0) && (p_61 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_61] = 35U;
+            ob_prim_kinds[p_61] = 33U;
         }
-        p_62 = primitive_number_named("intLessEq");
+        p_62 = primitive_number_named("intLess");
         if ((p_62 > 0) && (p_62 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_62] = 36U;
+            ob_prim_kinds[p_62] = 34U;
         }
-        p_63 = primitive_number_named("intGreaterEq");
+        p_63 = primitive_number_named("intGreater");
         if ((p_63 > 0) && (p_63 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_63] = 37U;
+            ob_prim_kinds[p_63] = 35U;
         }
-        p_64 = primitive_number_named("intEq");
+        p_64 = primitive_number_named("intLessEq");
         if ((p_64 > 0) && (p_64 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_64] = 38U;
+            ob_prim_kinds[p_64] = 36U;
         }
-        p_65 = primitive_number_named("intNotEq");
+        p_65 = primitive_number_named("intGreaterEq");
         if ((p_65 > 0) && (p_65 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_65] = 39U;
+            ob_prim_kinds[p_65] = 37U;
         }
-        p_66 = primitive_number_named("intMul");
+        p_66 = primitive_number_named("intEq");
         if ((p_66 > 0) && (p_66 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_66] = 40U;
+            ob_prim_kinds[p_66] = 38U;
         }
-        p_67 = primitive_number_named("intBitAnd");
+        p_67 = primitive_number_named("intNotEq");
         if ((p_67 > 0) && (p_67 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_67] = 46U;
+            ob_prim_kinds[p_67] = 39U;
         }
-        p_68 = primitive_number_named("intBitOr");
+        p_68 = primitive_number_named("intMul");
         if ((p_68 > 0) && (p_68 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_68] = 47U;
+            ob_prim_kinds[p_68] = 40U;
         }
-        p_69 = primitive_number_named("intMod");
+        p_69 = primitive_number_named("intBitAnd");
         if ((p_69 > 0) && (p_69 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_69] = 42U;
+            ob_prim_kinds[p_69] = 46U;
         }
-        p_70 = primitive_number_named("intBitXor");
+        p_70 = primitive_number_named("intBitOr");
         if ((p_70 > 0) && (p_70 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_70] = 43U;
+            ob_prim_kinds[p_70] = 47U;
         }
-        p_71 = primitive_number_named("intBitShift");
+        p_71 = primitive_number_named("intMod");
         if ((p_71 > 0) && (p_71 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_71] = 44U;
+            ob_prim_kinds[p_71] = 42U;
         }
-        p_72 = primitive_number_named("intFloorDiv");
+        p_72 = primitive_number_named("intBitXor");
         if ((p_72 > 0) && (p_72 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_72] = 45U;
+            ob_prim_kinds[p_72] = 43U;
         }
-        p_73 = primitive_number_named("intQuo");
+        p_73 = primitive_number_named("intBitShift");
         if ((p_73 > 0) && (p_73 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_73] = 48U;
+            ob_prim_kinds[p_73] = 44U;
         }
-        p_74 = primitive_number_named("intRem");
+        p_74 = primitive_number_named("intFloorDiv");
         if ((p_74 > 0) && (p_74 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_74] = 49U;
+            ob_prim_kinds[p_74] = 45U;
         }
-        p_75 = primitive_number_named("charValue");
+        p_75 = primitive_number_named("intQuo");
         if ((p_75 > 0) && (p_75 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_75] = 12U;
+            ob_prim_kinds[p_75] = 48U;
         }
-        p_76 = primitive_number_named("charFromValue");
+        p_76 = primitive_number_named("intRem");
         if ((p_76 > 0) && (p_76 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_76] = 13U;
+            ob_prim_kinds[p_76] = 49U;
         }
-        p_77 = primitive_number_named("floatAdd");
+        p_77 = primitive_number_named("charValue");
         if ((p_77 > 0) && (p_77 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_77] = 64U;
+            ob_prim_kinds[p_77] = 12U;
         }
-        p_78 = primitive_number_named("floatSub");
+        p_78 = primitive_number_named("charFromValue");
         if ((p_78 > 0) && (p_78 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_78] = 65U;
+            ob_prim_kinds[p_78] = 13U;
         }
-        p_79 = primitive_number_named("floatLess");
+        p_79 = primitive_number_named("floatAdd");
         if ((p_79 > 0) && (p_79 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_79] = 66U;
+            ob_prim_kinds[p_79] = 64U;
         }
-        p_80 = primitive_number_named("floatGreater");
+        p_80 = primitive_number_named("floatSub");
         if ((p_80 > 0) && (p_80 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_80] = 67U;
+            ob_prim_kinds[p_80] = 65U;
         }
-        p_81 = primitive_number_named("floatLessEq");
+        p_81 = primitive_number_named("floatLess");
         if ((p_81 > 0) && (p_81 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_81] = 68U;
+            ob_prim_kinds[p_81] = 66U;
         }
-        p_82 = primitive_number_named("floatGreaterEq");
+        p_82 = primitive_number_named("floatGreater");
         if ((p_82 > 0) && (p_82 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_82] = 69U;
+            ob_prim_kinds[p_82] = 67U;
         }
-        p_83 = primitive_number_named("floatEq");
+        p_83 = primitive_number_named("floatLessEq");
         if ((p_83 > 0) && (p_83 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_83] = 70U;
+            ob_prim_kinds[p_83] = 68U;
         }
-        p_84 = primitive_number_named("floatNotEq");
+        p_84 = primitive_number_named("floatGreaterEq");
         if ((p_84 > 0) && (p_84 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_84] = 71U;
+            ob_prim_kinds[p_84] = 69U;
         }
-        p_85 = primitive_number_named("floatMul");
+        p_85 = primitive_number_named("floatEq");
         if ((p_85 > 0) && (p_85 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_85] = 72U;
+            ob_prim_kinds[p_85] = 70U;
         }
-        p_86 = primitive_number_named("floatDiv");
+        p_86 = primitive_number_named("floatNotEq");
         if ((p_86 > 0) && (p_86 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_86] = 73U;
+            ob_prim_kinds[p_86] = 71U;
         }
-        p_87 = primitive_number_named("floatSqrt");
+        p_87 = primitive_number_named("floatMul");
         if ((p_87 > 0) && (p_87 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_87] = 8U;
+            ob_prim_kinds[p_87] = 72U;
         }
-        p_88 = primitive_number_named("basicNew");
+        p_88 = primitive_number_named("floatDiv");
         if ((p_88 > 0) && (p_88 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_88] = 9U;
+            ob_prim_kinds[p_88] = 73U;
         }
-        p_89 = primitive_number_named("basicNew:");
+        p_89 = primitive_number_named("floatSqrt");
         if ((p_89 > 0) && (p_89 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_89] = 10U;
+            ob_prim_kinds[p_89] = 8U;
         }
-        p_90 = primitive_number_named("closureValue");
+        p_90 = primitive_number_named("basicNew");
         if ((p_90 > 0) && (p_90 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_90] = 11U;
+            ob_prim_kinds[p_90] = 9U;
         }
-        p_91 = primitive_number_named("replaceFromToWithStartingAt");
+        p_91 = primitive_number_named("basicNew:");
         if ((p_91 > 0) && (p_91 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_91] = 14U;
+            ob_prim_kinds[p_91] = 10U;
         }
-        p_92 = primitive_number_named("stringHash");
+        p_92 = primitive_number_named("closureValue");
         if ((p_92 > 0) && (p_92 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_92] = 15U;
+            ob_prim_kinds[p_92] = 11U;
         }
-        p_93 = primitive_number_named("stringCompare");
+        p_93 = primitive_number_named("replaceFromToWithStartingAt");
         if ((p_93 > 0) && (p_93 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_93] = 16U;
+            ob_prim_kinds[p_93] = 14U;
+        }
+        p_94 = primitive_number_named("stringHash");
+        if ((p_94 > 0) && (p_94 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_94] = 15U;
+        }
+        p_95 = primitive_number_named("stringCompare");
+        if ((p_95 > 0) && (p_95 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_95] = 16U;
         }
     }
-    if ((p_50 <= 0) || (p_50 >= OPT_MAX_PRIM)) {
+    if ((p_52 <= 0) || (p_52 >= OPT_MAX_PRIM)) {
         r_prim_kind_of_2 = 0;
         goto exit_prim_kind_of_2;
     }
-    r_prim_kind_of_2 = (int32_t)ob_prim_kinds[p_50];
+    r_prim_kind_of_2 = (int32_t)ob_prim_kinds[p_52];
 exit_prim_kind_of_2:;
     r_prim_kind_of_2; }) == OPK_CLOSURE; }))) {
         r_send_resolved = ({
     k = -1;
-    o_2 = object_memory_special(SO_SPECIAL_SELECTORS);
-    if (*(uint64_t *)(o_2 + 16 + 168) == sel) {
+    o_3 = object_memory_special(SO_SPECIAL_SELECTORS);
+    if (*(uint64_t *)(o_3 + 16 + 168) == sel) {
         k = 21;
     }
-    o_3 = object_memory_special(SO_SPECIAL_SELECTORS);
-    if (*(uint64_t *)(o_3 + 16 + 176) == sel) {
+    o_4 = object_memory_special(SO_SPECIAL_SELECTORS);
+    if (*(uint64_t *)(o_4 + 16 + 176) == sel) {
         k = 22;
     }
-    o_4 = object_memory_special(SO_SPECIAL_SELECTORS);
-    if (*(uint64_t *)(o_4 + 16 + 240) == sel) {
+    o_5 = object_memory_special(SO_SPECIAL_SELECTORS);
+    if (*(uint64_t *)(o_5 + 16 + 240) == sel) {
         k = 30;
     }
     if (k < 0) {
@@ -16848,8 +19378,20 @@ exit_prim_kind_of_2:;
             (opt_nodes + n_17)->aux2 = (opt_nodes + n_17)->aux2 | SI_PERFORMED;
         }
         m_3 = (opt_acts + a)->method;
-        o_5 = *(uint64_t *)(m_3 + 16 + 24);
-        op_2 = ((uint8_t *)(o_5 + 16))[pc];
+        o_6 = ({
+    b_2 = *(uint64_t *)(m_3 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_2 = ({
+    p_96 = b_2;
+    while (((p_96 & 7) == 0) && (((*(uint64_t *)(p_96 + 8)) & FWD_TAG) != 0)) {
+        p_96 = (*(uint64_t *)(p_96 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_3 = p_96;
+    r_follow_3; });
+    }
+    r_bytecodes_of_2 = b_2;
+    r_bytecodes_of_2; });
+        op_2 = ((uint8_t *)(o_6 + 16))[pc];
         (opt_nodes + n_17)->state = state_act(a, (int32_t)(pc + ({
     if (op_2 < 0x68) {
         r_length_of_2 = 1;
@@ -16955,8 +19497,20 @@ exit_length_of_2:;
         (opt_nodes + n_22)->aux2 = (opt_nodes + n_22)->aux2 | SI_PERFORMED;
     }
     m_4 = (opt_acts + a)->method;
-    o_6 = *(uint64_t *)(m_4 + 16 + 24);
-    op_3 = ((uint8_t *)(o_6 + 16))[pc];
+    o_7 = ({
+    b_3 = *(uint64_t *)(m_4 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_3 = ({
+    p_97 = b_3;
+    while (((p_97 & 7) == 0) && (((*(uint64_t *)(p_97 + 8)) & FWD_TAG) != 0)) {
+        p_97 = (*(uint64_t *)(p_97 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_4 = p_97;
+    r_follow_4; });
+    }
+    r_bytecodes_of_3 = b_3;
+    r_bytecodes_of_3; });
+    op_3 = ((uint8_t *)(o_7 + 16))[pc];
     (opt_nodes + n_22)->state = state_act(a, (int32_t)(pc + ({
     if (op_3 < 0x68) {
         r_length_of_3 = 1;
@@ -17040,192 +19594,192 @@ exit_block_call:;
         goto exit_send_resolved;
     }
     if (((jit_flags & JIT_FLAG_PRIMS) != 0) && ({
-    p_95 = ({
-    p_94 = *(uint64_t *)(m + 16 + 56);
-    r_method_primitive_5 = (p_94 & 1) != 0 ? (int32_t)((((int64_t)p_94) >> 1) & CM_PRIM_MASK) : 0;
+    p_99 = ({
+    p_98 = *(uint64_t *)(m + 16 + 56);
+    r_method_primitive_5 = (p_98 & 1) != 0 ? (int32_t)((((int64_t)p_98) >> 1) & CM_PRIM_MASK) : 0;
     r_method_primitive_5; });
     if (!((({
     if (!ob_prims_known) {
         ob_prims_known = true;
         memset(ob_prim_kinds, 0, OPT_MAX_PRIM);
-        p_96 = primitive_number_named("at");
-        if ((p_96 > 0) && (p_96 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_96] = 1U;
-        }
-        p_97 = primitive_number_named("atPut");
-        if ((p_97 > 0) && (p_97 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_97] = 2U;
-        }
-        p_98 = primitive_number_named("basicSize");
-        if ((p_98 > 0) && (p_98 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_98] = 3U;
-        }
-        p_99 = primitive_number_named("stringAt");
-        if ((p_99 > 0) && (p_99 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_99] = 4U;
-        }
-        p_100 = primitive_number_named("stringAtPut");
+        p_100 = primitive_number_named("at");
         if ((p_100 > 0) && (p_100 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_100] = 5U;
+            ob_prim_kinds[p_100] = 1U;
         }
-        p_101 = primitive_number_named("class");
+        p_101 = primitive_number_named("atPut");
         if ((p_101 > 0) && (p_101 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_101] = 6U;
+            ob_prim_kinds[p_101] = 2U;
         }
-        p_102 = primitive_number_named("identical");
+        p_102 = primitive_number_named("basicSize");
         if ((p_102 > 0) && (p_102 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_102] = 7U;
+            ob_prim_kinds[p_102] = 3U;
         }
-        p_103 = primitive_number_named("intAdd");
+        p_103 = primitive_number_named("stringAt");
         if ((p_103 > 0) && (p_103 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_103] = 32U;
+            ob_prim_kinds[p_103] = 4U;
         }
-        p_104 = primitive_number_named("intSub");
+        p_104 = primitive_number_named("stringAtPut");
         if ((p_104 > 0) && (p_104 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_104] = 33U;
+            ob_prim_kinds[p_104] = 5U;
         }
-        p_105 = primitive_number_named("intLess");
+        p_105 = primitive_number_named("class");
         if ((p_105 > 0) && (p_105 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_105] = 34U;
+            ob_prim_kinds[p_105] = 6U;
         }
-        p_106 = primitive_number_named("intGreater");
+        p_106 = primitive_number_named("identical");
         if ((p_106 > 0) && (p_106 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_106] = 35U;
+            ob_prim_kinds[p_106] = 7U;
         }
-        p_107 = primitive_number_named("intLessEq");
+        p_107 = primitive_number_named("intAdd");
         if ((p_107 > 0) && (p_107 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_107] = 36U;
+            ob_prim_kinds[p_107] = 32U;
         }
-        p_108 = primitive_number_named("intGreaterEq");
+        p_108 = primitive_number_named("intSub");
         if ((p_108 > 0) && (p_108 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_108] = 37U;
+            ob_prim_kinds[p_108] = 33U;
         }
-        p_109 = primitive_number_named("intEq");
+        p_109 = primitive_number_named("intLess");
         if ((p_109 > 0) && (p_109 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_109] = 38U;
+            ob_prim_kinds[p_109] = 34U;
         }
-        p_110 = primitive_number_named("intNotEq");
+        p_110 = primitive_number_named("intGreater");
         if ((p_110 > 0) && (p_110 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_110] = 39U;
+            ob_prim_kinds[p_110] = 35U;
         }
-        p_111 = primitive_number_named("intMul");
+        p_111 = primitive_number_named("intLessEq");
         if ((p_111 > 0) && (p_111 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_111] = 40U;
+            ob_prim_kinds[p_111] = 36U;
         }
-        p_112 = primitive_number_named("intBitAnd");
+        p_112 = primitive_number_named("intGreaterEq");
         if ((p_112 > 0) && (p_112 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_112] = 46U;
+            ob_prim_kinds[p_112] = 37U;
         }
-        p_113 = primitive_number_named("intBitOr");
+        p_113 = primitive_number_named("intEq");
         if ((p_113 > 0) && (p_113 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_113] = 47U;
+            ob_prim_kinds[p_113] = 38U;
         }
-        p_114 = primitive_number_named("intMod");
+        p_114 = primitive_number_named("intNotEq");
         if ((p_114 > 0) && (p_114 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_114] = 42U;
+            ob_prim_kinds[p_114] = 39U;
         }
-        p_115 = primitive_number_named("intBitXor");
+        p_115 = primitive_number_named("intMul");
         if ((p_115 > 0) && (p_115 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_115] = 43U;
+            ob_prim_kinds[p_115] = 40U;
         }
-        p_116 = primitive_number_named("intBitShift");
+        p_116 = primitive_number_named("intBitAnd");
         if ((p_116 > 0) && (p_116 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_116] = 44U;
+            ob_prim_kinds[p_116] = 46U;
         }
-        p_117 = primitive_number_named("intFloorDiv");
+        p_117 = primitive_number_named("intBitOr");
         if ((p_117 > 0) && (p_117 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_117] = 45U;
+            ob_prim_kinds[p_117] = 47U;
         }
-        p_118 = primitive_number_named("intQuo");
+        p_118 = primitive_number_named("intMod");
         if ((p_118 > 0) && (p_118 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_118] = 48U;
+            ob_prim_kinds[p_118] = 42U;
         }
-        p_119 = primitive_number_named("intRem");
+        p_119 = primitive_number_named("intBitXor");
         if ((p_119 > 0) && (p_119 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_119] = 49U;
+            ob_prim_kinds[p_119] = 43U;
         }
-        p_120 = primitive_number_named("charValue");
+        p_120 = primitive_number_named("intBitShift");
         if ((p_120 > 0) && (p_120 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_120] = 12U;
+            ob_prim_kinds[p_120] = 44U;
         }
-        p_121 = primitive_number_named("charFromValue");
+        p_121 = primitive_number_named("intFloorDiv");
         if ((p_121 > 0) && (p_121 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_121] = 13U;
+            ob_prim_kinds[p_121] = 45U;
         }
-        p_122 = primitive_number_named("floatAdd");
+        p_122 = primitive_number_named("intQuo");
         if ((p_122 > 0) && (p_122 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_122] = 64U;
+            ob_prim_kinds[p_122] = 48U;
         }
-        p_123 = primitive_number_named("floatSub");
+        p_123 = primitive_number_named("intRem");
         if ((p_123 > 0) && (p_123 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_123] = 65U;
+            ob_prim_kinds[p_123] = 49U;
         }
-        p_124 = primitive_number_named("floatLess");
+        p_124 = primitive_number_named("charValue");
         if ((p_124 > 0) && (p_124 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_124] = 66U;
+            ob_prim_kinds[p_124] = 12U;
         }
-        p_125 = primitive_number_named("floatGreater");
+        p_125 = primitive_number_named("charFromValue");
         if ((p_125 > 0) && (p_125 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_125] = 67U;
+            ob_prim_kinds[p_125] = 13U;
         }
-        p_126 = primitive_number_named("floatLessEq");
+        p_126 = primitive_number_named("floatAdd");
         if ((p_126 > 0) && (p_126 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_126] = 68U;
+            ob_prim_kinds[p_126] = 64U;
         }
-        p_127 = primitive_number_named("floatGreaterEq");
+        p_127 = primitive_number_named("floatSub");
         if ((p_127 > 0) && (p_127 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_127] = 69U;
+            ob_prim_kinds[p_127] = 65U;
         }
-        p_128 = primitive_number_named("floatEq");
+        p_128 = primitive_number_named("floatLess");
         if ((p_128 > 0) && (p_128 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_128] = 70U;
+            ob_prim_kinds[p_128] = 66U;
         }
-        p_129 = primitive_number_named("floatNotEq");
+        p_129 = primitive_number_named("floatGreater");
         if ((p_129 > 0) && (p_129 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_129] = 71U;
+            ob_prim_kinds[p_129] = 67U;
         }
-        p_130 = primitive_number_named("floatMul");
+        p_130 = primitive_number_named("floatLessEq");
         if ((p_130 > 0) && (p_130 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_130] = 72U;
+            ob_prim_kinds[p_130] = 68U;
         }
-        p_131 = primitive_number_named("floatDiv");
+        p_131 = primitive_number_named("floatGreaterEq");
         if ((p_131 > 0) && (p_131 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_131] = 73U;
+            ob_prim_kinds[p_131] = 69U;
         }
-        p_132 = primitive_number_named("floatSqrt");
+        p_132 = primitive_number_named("floatEq");
         if ((p_132 > 0) && (p_132 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_132] = 8U;
+            ob_prim_kinds[p_132] = 70U;
         }
-        p_133 = primitive_number_named("basicNew");
+        p_133 = primitive_number_named("floatNotEq");
         if ((p_133 > 0) && (p_133 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_133] = 9U;
+            ob_prim_kinds[p_133] = 71U;
         }
-        p_134 = primitive_number_named("basicNew:");
+        p_134 = primitive_number_named("floatMul");
         if ((p_134 > 0) && (p_134 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_134] = 10U;
+            ob_prim_kinds[p_134] = 72U;
         }
-        p_135 = primitive_number_named("closureValue");
+        p_135 = primitive_number_named("floatDiv");
         if ((p_135 > 0) && (p_135 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_135] = 11U;
+            ob_prim_kinds[p_135] = 73U;
         }
-        p_136 = primitive_number_named("replaceFromToWithStartingAt");
+        p_136 = primitive_number_named("floatSqrt");
         if ((p_136 > 0) && (p_136 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_136] = 14U;
+            ob_prim_kinds[p_136] = 8U;
         }
-        p_137 = primitive_number_named("stringHash");
+        p_137 = primitive_number_named("basicNew");
         if ((p_137 > 0) && (p_137 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_137] = 15U;
+            ob_prim_kinds[p_137] = 9U;
         }
-        p_138 = primitive_number_named("stringCompare");
+        p_138 = primitive_number_named("basicNew:");
         if ((p_138 > 0) && (p_138 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_138] = 16U;
+            ob_prim_kinds[p_138] = 10U;
+        }
+        p_139 = primitive_number_named("closureValue");
+        if ((p_139 > 0) && (p_139 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_139] = 11U;
+        }
+        p_140 = primitive_number_named("replaceFromToWithStartingAt");
+        if ((p_140 > 0) && (p_140 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_140] = 14U;
+        }
+        p_141 = primitive_number_named("stringHash");
+        if ((p_141 > 0) && (p_141 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_141] = 15U;
+        }
+        p_142 = primitive_number_named("stringCompare");
+        if ((p_142 > 0) && (p_142 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_142] = 16U;
         }
     }
-    if ((p_95 <= 0) || (p_95 >= OPT_MAX_PRIM)) {
+    if ((p_99 <= 0) || (p_99 >= OPT_MAX_PRIM)) {
         r_prim_kind_of_3 = 0;
         goto exit_prim_kind_of_3;
     }
-    r_prim_kind_of_3 = (int32_t)ob_prim_kinds[p_95];
+    r_prim_kind_of_3 = (int32_t)ob_prim_kinds[p_99];
 exit_prim_kind_of_3:;
     r_prim_kind_of_3; }) == OPK_REPLACE) && (argc == 4))) {
         r_replace = false;
@@ -17285,8 +19839,20 @@ exit_prim_kind_of_3:;
         (opt_nodes + n_29)->aux2 = (opt_nodes + n_29)->aux2 | SI_PERFORMED;
     }
     m_5 = (opt_acts + a)->method;
-    o_7 = *(uint64_t *)(m_5 + 16 + 24);
-    op_4 = ((uint8_t *)(o_7 + 16))[pc];
+    o_8 = ({
+    b_4 = *(uint64_t *)(m_5 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_4 = ({
+    p_143 = b_4;
+    while (((p_143 & 7) == 0) && (((*(uint64_t *)(p_143 + 8)) & FWD_TAG) != 0)) {
+        p_143 = (*(uint64_t *)(p_143 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_5 = p_143;
+    r_follow_5; });
+    }
+    r_bytecodes_of_4 = b_4;
+    r_bytecodes_of_4; });
+    op_4 = ((uint8_t *)(o_8 + 16))[pc];
     (opt_nodes + n_29)->state = state_act(a, (int32_t)(pc + ({
     if (op_4 < 0x68) {
         r_length_of_4 = 1;
@@ -17377,11 +19943,11 @@ exit_replace:;
         goto exit_send_resolved;
     }
     if ((({
-    p_139 = *(uint64_t *)(m + 16 + 56);
-    r_method_primitive_6 = (p_139 & 1) != 0 ? (int32_t)((((int64_t)p_139) >> 1) & CM_PRIM_MASK) : 0;
+    p_144 = *(uint64_t *)(m + 16 + 56);
+    r_method_primitive_6 = (p_144 & 1) != 0 ? (int32_t)((((int64_t)p_144) >> 1) & CM_PRIM_MASK) : 0;
     r_method_primitive_6; }) != 0) && (((jit_flags & JIT_FLAG_PRIMS) != 0) && inline_primitive(({
-    p_140 = *(uint64_t *)(m + 16 + 56);
-    r_method_primitive_7 = (p_140 & 1) != 0 ? (int32_t)((((int64_t)p_140) >> 1) & CM_PRIM_MASK) : 0;
+    p_145 = *(uint64_t *)(m + 16 + 56);
+    r_method_primitive_7 = (p_145 & 1) != 0 ? (int32_t)((((int64_t)p_145) >> 1) & CM_PRIM_MASK) : 0;
     r_method_primitive_7; }), cls, argc, pc, a, r))) {
         r_send_resolved = true;
         goto exit_send_resolved;
@@ -17420,8 +19986,20 @@ exit_replace:;
         (opt_nodes + n_35)->aux2 = (opt_nodes + n_35)->aux2 | SI_PERFORMED;
     }
     m_6 = (opt_acts + a)->method;
-    o_8 = *(uint64_t *)(m_6 + 16 + 24);
-    op_5 = ((uint8_t *)(o_8 + 16))[pc];
+    o_9 = ({
+    b_5 = *(uint64_t *)(m_6 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_5 = ({
+    p_146 = b_5;
+    while (((p_146 & 7) == 0) && (((*(uint64_t *)(p_146 + 8)) & FWD_TAG) != 0)) {
+        p_146 = (*(uint64_t *)(p_146 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_6 = p_146;
+    r_follow_6; });
+    }
+    r_bytecodes_of_5 = b_5;
+    r_bytecodes_of_5; });
+    op_5 = ((uint8_t *)(o_9 + 16))[pc];
     (opt_nodes + n_35)->state = state_act(a, (int32_t)(pc + ({
     if (op_5 < 0x68) {
         r_length_of_5 = 1;
@@ -17517,9 +20095,17 @@ static int32_t new_act_for(oop m)
     uint64_t o_2;
     uint64_t o_3;
     int32_t fs;
+    uint64_t r_bytecodes_of;
+    uint64_t b;
+    uint64_t r_follow;
+    uint64_t p;
     bool r_alloc_pc_blocks;
     opt_act *ac_2;
     oop m_2;
+    uint64_t r_bytecodes_of_2;
+    uint64_t b_2;
+    uint64_t r_follow_2;
+    uint64_t p_2;
     int32_t n;
     int32_t i;
     ana = analysis_of(m);
@@ -17543,13 +20129,37 @@ static int32_t new_act_for(oop m)
     }
     ac->nslots = fs + 4;
     ac->startpc = 0;
-    ac->endpc = (int32_t)byte_size(*(uint64_t *)(m + 16 + 24));
+    ac->endpc = (int32_t)byte_size(({
+    b = *(uint64_t *)(m + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b = ({
+    p = b;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_bytecodes_of = b;
+    r_bytecodes_of; }));
     ac->ana = ana;
     ac->home = a;
     if (!({
     ac_2 = opt_acts + a;
     m_2 = ac_2->method;
-    n = (int32_t)byte_size(*(uint64_t *)(m_2 + 16 + 24));
+    n = (int32_t)byte_size(({
+    b_2 = *(uint64_t *)(m_2 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_2 = ({
+    p_2 = b_2;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)(p_2 + 8)) & FWD_TAG) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_2;
+    r_follow_2; });
+    }
+    r_bytecodes_of_2 = b_2;
+    r_bytecodes_of_2; }));
     if (ob_pcb_top + n > OPT_PCB_MAX) {
         if ((!ob_bailed) && (getenv("SAMALTAK_OPT_TRACE") != NULL)) {
             fprintf(stderr, "opt: bail at pc %d of act %d\n", opt_cur_pc, opt_cur_act);
@@ -17586,19 +20196,39 @@ static int32_t new_block_act_for(oop m, int32_t s)
     opt_act *ac;
     int32_t pc;
     oop m_2;
+    uint64_t r_bytecodes_of;
+    uint64_t b;
+    uint64_t r_follow;
+    uint64_t p;
     uint64_t o;
     int32_t pc_2;
     oop m_3;
+    uint64_t r_bytecodes_of_2;
+    uint64_t b_2;
+    uint64_t r_follow_2;
+    uint64_t p_2;
     uint64_t o_2;
     int32_t pc_3;
     oop m_4;
+    uint64_t r_bytecodes_of_3;
+    uint64_t b_3;
+    uint64_t r_follow_3;
+    uint64_t p_3;
     uint64_t o_3;
     int32_t fs;
     int32_t pc_4;
     oop m_5;
+    uint64_t r_bytecodes_of_4;
+    uint64_t b_4;
+    uint64_t r_follow_4;
+    uint64_t p_4;
     uint64_t o_4;
     int32_t pc_5;
     oop m_6;
+    uint64_t r_bytecodes_of_5;
+    uint64_t b_5;
+    uint64_t r_follow_5;
+    uint64_t p_5;
     uint64_t o_5;
     a = new_act_for(m);
     if (a < 0) {
@@ -17607,15 +20237,51 @@ static int32_t new_block_act_for(oop m, int32_t s)
     ac = opt_acts + a;
     pc = s - 5;
     m_2 = (opt_acts + a)->method;
-    o = *(uint64_t *)(m_2 + 16 + 24);
+    o = ({
+    b = *(uint64_t *)(m_2 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b = ({
+    p = b;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_bytecodes_of = b;
+    r_bytecodes_of; });
     ac->num_args = (int32_t)((uint8_t *)(o + 16))[pc];
     pc_2 = s - 4;
     m_3 = (opt_acts + a)->method;
-    o_2 = *(uint64_t *)(m_3 + 16 + 24);
+    o_2 = ({
+    b_2 = *(uint64_t *)(m_3 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_2 = ({
+    p_2 = b_2;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)(p_2 + 8)) & FWD_TAG) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_2;
+    r_follow_2; });
+    }
+    r_bytecodes_of_2 = b_2;
+    r_bytecodes_of_2; });
     ac->num_temps = (int32_t)((uint8_t *)(o_2 + 16))[pc_2];
     pc_3 = s - 3;
     m_4 = (opt_acts + a)->method;
-    o_3 = *(uint64_t *)(m_4 + 16 + 24);
+    o_3 = ({
+    b_3 = *(uint64_t *)(m_4 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_3 = ({
+    p_3 = b_3;
+    while (((p_3 & 7) == 0) && (((*(uint64_t *)(p_3 + 8)) & FWD_TAG) != 0)) {
+        p_3 = (*(uint64_t *)(p_3 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_3 = p_3;
+    r_follow_3; });
+    }
+    r_bytecodes_of_3 = b_3;
+    r_bytecodes_of_3; });
     fs = (int32_t)((uint8_t *)(o_3 + 16))[pc_3];
     if (fs < ac->num_args + ac->num_temps) {
         fs = ac->num_args + ac->num_temps;
@@ -17623,10 +20289,34 @@ static int32_t new_block_act_for(oop m, int32_t s)
     ac->startpc = s;
     pc_4 = s - 2;
     m_5 = (opt_acts + a)->method;
-    o_4 = *(uint64_t *)(m_5 + 16 + 24);
+    o_4 = ({
+    b_4 = *(uint64_t *)(m_5 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_4 = ({
+    p_4 = b_4;
+    while (((p_4 & 7) == 0) && (((*(uint64_t *)(p_4 + 8)) & FWD_TAG) != 0)) {
+        p_4 = (*(uint64_t *)(p_4 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_4 = p_4;
+    r_follow_4; });
+    }
+    r_bytecodes_of_4 = b_4;
+    r_bytecodes_of_4; });
     pc_5 = s - 1;
     m_6 = (opt_acts + a)->method;
-    o_5 = *(uint64_t *)(m_6 + 16 + 24);
+    o_5 = ({
+    b_5 = *(uint64_t *)(m_6 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_5 = ({
+    p_5 = b_5;
+    while (((p_5 & 7) == 0) && (((*(uint64_t *)(p_5 + 8)) & FWD_TAG) != 0)) {
+        p_5 = (*(uint64_t *)(p_5 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_5 = p_5;
+    r_follow_5; });
+    }
+    r_bytecodes_of_5 = b_5;
+    r_bytecodes_of_5; });
     ac->endpc = s + (int32_t)((((int64_t)((uint8_t *)(o_4 + 16))[pc_4]) << 8) | ((uint8_t *)(o_5 + 16))[pc_5]);
     ac->home = -1;
     if (fs + 4 > ac->nslots) {
@@ -17661,19 +20351,39 @@ static int32_t opt_builder_read(int32_t var, int32_t b)
     int64_t n_3;
     int32_t pc_2;
     oop m;
+    uint64_t r_bytecodes_of;
+    uint64_t b_2;
+    uint64_t r_follow;
+    uint64_t p;
     uint64_t o;
     uint8_t op_2;
     int32_t pc_3;
     oop m_2;
+    uint64_t r_bytecodes_of_2;
+    uint64_t b_3;
+    uint64_t r_follow_2;
+    uint64_t p_2;
     uint64_t o_2;
     int32_t pc_4;
     oop m_3;
+    uint64_t r_bytecodes_of_3;
+    uint64_t b_4;
+    uint64_t r_follow_3;
+    uint64_t p_3;
     uint64_t o_3;
     int32_t pc_5;
     oop m_4;
+    uint64_t r_bytecodes_of_4;
+    uint64_t b_5;
+    uint64_t r_follow_4;
+    uint64_t p_4;
     uint64_t o_4;
     int32_t pc_6;
     oop m_5;
+    uint64_t r_bytecodes_of_5;
+    uint64_t b_6;
+    uint64_t r_follow_5;
+    uint64_t p_5;
     uint64_t o_5;
     int64_t r_length_of;
     int64_t r_length_of_2;
@@ -17682,11 +20392,19 @@ static int32_t opt_builder_read(int32_t var, int32_t b)
     int32_t end;
     int32_t a_4;
     oop m_6;
+    uint64_t r_bytecodes_of_6;
+    uint64_t b_7;
+    uint64_t r_follow_6;
+    uint64_t p_6;
     uint64_t o_6;
     uint8_t op;
     int32_t pc_7;
     int32_t a_5;
     oop m_7;
+    uint64_t r_bytecodes_of_7;
+    uint64_t b_8;
+    uint64_t r_follow_7;
+    uint64_t p_7;
     uint64_t o_7;
     int64_t r_length_of_3;
     int64_t r_length_of_4;
@@ -17749,16 +20467,52 @@ static int32_t opt_builder_read(int32_t var, int32_t b)
             n_3 = n_3 - 1;
         }
         m = (opt_acts + a_2)->method;
-        o = *(uint64_t *)(m + 16 + 24);
+        o = ({
+    b_2 = *(uint64_t *)(m + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_2 = ({
+    p = b_2;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_bytecodes_of = b_2;
+    r_bytecodes_of; });
         op_2 = ((uint8_t *)(o + 16))[pc_2];
         if (((op_2 == 0x8B) || (op_2 == 0x8C)) && ((n_3 > 0) && ({
     pc_3 = pc_2 + 1;
     m_2 = (opt_acts + a_2)->method;
-    o_2 = *(uint64_t *)(m_2 + 16 + 24);
+    o_2 = ({
+    b_3 = *(uint64_t *)(m_2 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_3 = ({
+    p_2 = b_3;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)(p_2 + 8)) & FWD_TAG) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_2;
+    r_follow_2; });
+    }
+    r_bytecodes_of_2 = b_3;
+    r_bytecodes_of_2; });
     (((uint8_t *)(o_2 + 16))[pc_3] == n_3) && ({
     pc_4 = pc_2 + 2;
     m_3 = (opt_acts + a_2)->method;
-    o_3 = *(uint64_t *)(m_3 + 16 + 24);
+    o_3 = ({
+    b_4 = *(uint64_t *)(m_3 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_4 = ({
+    p_3 = b_4;
+    while (((p_3 & 7) == 0) && (((*(uint64_t *)(p_3 + 8)) & FWD_TAG) != 0)) {
+        p_3 = (*(uint64_t *)(p_3 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_3 = p_3;
+    r_follow_3; });
+    }
+    r_bytecodes_of_3 = b_4;
+    r_bytecodes_of_3; });
     ((uint8_t *)(o_3 + 16))[pc_4] == slot; }); }))) {
             r_closures_of = true;
             goto exit_closures_of;
@@ -17770,10 +20524,34 @@ static int32_t opt_builder_read(int32_t var, int32_t b)
             }
             pc_5 = pc_2 + 4;
             m_4 = (opt_acts + a_2)->method;
-            o_4 = *(uint64_t *)(m_4 + 16 + 24);
+            o_4 = ({
+    b_5 = *(uint64_t *)(m_4 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_5 = ({
+    p_4 = b_5;
+    while (((p_4 & 7) == 0) && (((*(uint64_t *)(p_4 + 8)) & FWD_TAG) != 0)) {
+        p_4 = (*(uint64_t *)(p_4 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_4 = p_4;
+    r_follow_4; });
+    }
+    r_bytecodes_of_4 = b_5;
+    r_bytecodes_of_4; });
             pc_6 = pc_2 + 5;
             m_5 = (opt_acts + a_2)->method;
-            o_5 = *(uint64_t *)(m_5 + 16 + 24);
+            o_5 = ({
+    b_6 = *(uint64_t *)(m_5 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_6 = ({
+    p_5 = b_6;
+    while (((p_5 & 7) == 0) && (((*(uint64_t *)(p_5 + 8)) & FWD_TAG) != 0)) {
+        p_5 = (*(uint64_t *)(p_5 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_5 = p_5;
+    r_follow_5; });
+    }
+    r_bytecodes_of_5 = b_6;
+    r_bytecodes_of_5; });
             ends[n_3] = pc_2 + 6 + (int32_t)((((int64_t)((uint8_t *)(o_4 + 16))[pc_5]) << 8) | ((uint8_t *)(o_5 + 16))[pc_6]);
             n_3 = n_3 + 1;
         }
@@ -17917,7 +20695,19 @@ exit_closures_of:;
     while (pc <= end) {
         a_4 = bl_2->act;
         m_6 = (opt_acts + a_4)->method;
-        o_6 = *(uint64_t *)(m_6 + 16 + 24);
+        o_6 = ({
+    b_7 = *(uint64_t *)(m_6 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_7 = ({
+    p_6 = b_7;
+    while (((p_6 & 7) == 0) && (((*(uint64_t *)(p_6 + 8)) & FWD_TAG) != 0)) {
+        p_6 = (*(uint64_t *)(p_6 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_6 = p_6;
+    r_follow_6; });
+    }
+    r_bytecodes_of_6 = b_7;
+    r_bytecodes_of_6; });
         op = ((uint8_t *)(o_6 + 16))[pc];
         if ((op >= 0x60) && (op < 0x68) && (op - 0x60 == slot)) {
             r_loop_keeps = false;
@@ -17927,7 +20717,19 @@ exit_closures_of:;
     pc_7 = pc + 1;
     a_5 = bl_2->act;
     m_7 = (opt_acts + a_5)->method;
-    o_7 = *(uint64_t *)(m_7 + 16 + 24);
+    o_7 = ({
+    b_8 = *(uint64_t *)(m_7 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_8 = ({
+    p_7 = b_8;
+    while (((p_7 & 7) == 0) && (((*(uint64_t *)(p_7 + 8)) & FWD_TAG) != 0)) {
+        p_7 = (*(uint64_t *)(p_7 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_7 = p_7;
+    r_follow_7; });
+    }
+    r_bytecodes_of_7 = b_8;
+    r_bytecodes_of_7; });
     ((uint8_t *)(o_7 + 16))[pc_7] == slot; })) {
             r_loop_keeps = false;
             goto exit_loop_keeps;
@@ -18154,6 +20956,7 @@ static bool send_performed(uint64_t sel, int32_t rcv, oop cls, int32_t n, int32_
     int32_t n_2;
     int32_t n_4;
     uint64_t m;
+    bool r_note_dependency;
     int32_t i_5;
     int32_t var_3;
     int32_t r_add_2;
@@ -18222,6 +21025,9 @@ static bool send_performed(uint64_t sel, int32_t rcv, oop cls, int32_t n, int32_
     int64_t kind;
     uint64_t inst;
     oop r_class_of;
+    uint64_t r_follow;
+    uint64_t p_49;
+    uint64_t o;
     uint64_t fo;
     int64_t spec;
     int64_t isize;
@@ -18237,7 +21043,11 @@ static bool send_performed(uint64_t sel, int32_t rcv, oop cls, int32_t n, int32_
     int32_t var_5;
     int32_t v_2;
     oop m_2;
-    uint64_t o;
+    uint64_t r_bytecodes_of;
+    uint64_t b;
+    uint64_t r_follow_2;
+    uint64_t p_50;
+    uint64_t o_2;
     uint8_t op;
     int64_t r_length_of;
     int32_t var_6;
@@ -18247,11 +21057,9 @@ static bool send_performed(uint64_t sel, int32_t rcv, oop cls, int32_t n, int32_
     int32_t n_15;
     int32_t n_10;
     int32_t r_method_primitive_4;
-    uint64_t p_49;
-    int32_t p_50;
+    uint64_t p_51;
+    int32_t p_52;
     int64_t r_prim_kind_of_2;
-    int64_t p_51;
-    int64_t p_52;
     int64_t p_53;
     int64_t p_54;
     int64_t p_55;
@@ -18293,10 +21101,12 @@ static bool send_performed(uint64_t sel, int32_t rcv, oop cls, int32_t n, int32_
     int64_t p_91;
     int64_t p_92;
     int64_t p_93;
+    int64_t p_94;
+    int64_t p_95;
     int64_t k;
-    oop o_2;
     oop o_3;
     oop o_4;
+    oop o_5;
     int32_t r_add_5;
     int32_t n_18;
     int32_t n_17;
@@ -18307,7 +21117,11 @@ static bool send_performed(uint64_t sel, int32_t rcv, oop cls, int32_t n, int32_
     int32_t var_7;
     int32_t v_3;
     oop m_3;
-    uint64_t o_5;
+    uint64_t r_bytecodes_of_2;
+    uint64_t b_2;
+    uint64_t r_follow_3;
+    uint64_t p_96;
+    uint64_t o_6;
     uint8_t op_2;
     int64_t r_length_of_2;
     int32_t var_8;
@@ -18326,7 +21140,11 @@ static bool send_performed(uint64_t sel, int32_t rcv, oop cls, int32_t n, int32_
     int32_t var_9;
     int32_t v_4;
     oop m_4;
-    uint64_t o_6;
+    uint64_t r_bytecodes_of_3;
+    uint64_t b_3;
+    uint64_t r_follow_4;
+    uint64_t p_97;
+    uint64_t o_7;
     uint8_t op_3;
     int64_t r_length_of_3;
     int32_t var_10;
@@ -18337,13 +21155,9 @@ static bool send_performed(uint64_t sel, int32_t rcv, oop cls, int32_t n, int32_
     int32_t n_16;
     bool r_replace;
     int32_t r_method_primitive_5;
-    uint64_t p_94;
-    int32_t p_95;
+    uint64_t p_98;
+    int32_t p_99;
     int64_t r_prim_kind_of_3;
-    int64_t p_96;
-    int64_t p_97;
-    int64_t p_98;
-    int64_t p_99;
     int64_t p_100;
     int64_t p_101;
     int64_t p_102;
@@ -18383,6 +21197,10 @@ static bool send_performed(uint64_t sel, int32_t rcv, oop cls, int32_t n, int32_
     int64_t p_136;
     int64_t p_137;
     int64_t p_138;
+    int64_t p_139;
+    int64_t p_140;
+    int64_t p_141;
+    int64_t p_142;
     uint64_t fo_2;
     int64_t spec_2;
     int64_t fl;
@@ -18398,7 +21216,11 @@ static bool send_performed(uint64_t sel, int32_t rcv, oop cls, int32_t n, int32_
     int32_t var_11;
     int32_t v_5;
     oop m_5;
-    uint64_t o_7;
+    uint64_t r_bytecodes_of_4;
+    uint64_t b_4;
+    uint64_t r_follow_5;
+    uint64_t p_143;
+    uint64_t o_8;
     uint8_t op_4;
     int64_t r_length_of_4;
     int32_t var_12;
@@ -18409,9 +21231,9 @@ static bool send_performed(uint64_t sel, int32_t rcv, oop cls, int32_t n, int32_
     int32_t n_28;
     int32_t n_27;
     int32_t r_method_primitive_6;
-    uint64_t p_139;
+    uint64_t p_144;
     int32_t r_method_primitive_7;
-    uint64_t p_140;
+    uint64_t p_145;
     int32_t r_call_selector_4;
     int32_t r_add_11;
     int32_t n_36;
@@ -18423,7 +21245,11 @@ static bool send_performed(uint64_t sel, int32_t rcv, oop cls, int32_t n, int32_
     int32_t var_13;
     int32_t v_6;
     oop m_6;
-    uint64_t o_8;
+    uint64_t r_bytecodes_of_5;
+    uint64_t b_5;
+    uint64_t r_follow_6;
+    uint64_t p_146;
+    uint64_t o_9;
     uint8_t op_5;
     int64_t r_length_of_5;
     int32_t var_14;
@@ -18466,17 +21292,32 @@ static bool send_performed(uint64_t sel, int32_t rcv, oop cls, int32_t n, int32_
     if (m == 0) {
         goto exit_send;
     }
+    if (!({
     for (i_5 = 0; i_5 <= ob_dep_count - 1; i_5++) {
         if (ob_deps[i_5] == sel) {
+            r_note_dependency = true;
             goto exit_note_dependency;
         }
     }
     if (ob_dep_count >= OPT_MAX_DEPS) {
+        r_note_dependency = false;
         goto exit_note_dependency;
     }
     ob_deps[ob_dep_count] = sel;
     ob_dep_count = ob_dep_count + 1;
+    r_note_dependency = true;
 exit_note_dependency:;
+    r_note_dependency; })) {
+        if ((!ob_bailed) && (getenv("SAMALTAK_OPT_TRACE") != NULL)) {
+            fprintf(stderr, "opt: bail at pc %d of act %d\n", opt_cur_pc, opt_cur_act);
+        }
+        if ((!ob_bailed) && ((ob_foreign_depth > 0) && (ob_no_foreign_count < 8))) {
+            ob_no_foreign_m[ob_no_foreign_count] = ob_foreign_m[ob_foreign_depth - 1];
+            ob_no_foreign_s[ob_no_foreign_count] = ob_foreign_s[ob_foreign_depth - 1];
+            ob_no_foreign_count = ob_no_foreign_count + 1;
+        }
+        ob_bailed = true;
+    }
     var_3 = (opt_acts + a)->var_base + r;
     if ((var_3 < OPT_MAX_VARS) && (ob_arg_flags[var_3] == 2)) {
         n_5 = ({
@@ -18726,7 +21567,14 @@ exit_prim_kind_of:;
         goto exit_class_of;
     }
     if ((inst & 7) == 0) {
-        r_class_of = *(uint64_t *)(inst + 8);
+        o = ({
+    p_49 = inst;
+    while (((p_49 & 7) == 0) && (((*(uint64_t *)(p_49 + 8)) & FWD_TAG) != 0)) {
+        p_49 = (*(uint64_t *)(p_49 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p_49;
+    r_follow; });
+        r_class_of = *(uint64_t *)(o + 8);
         goto exit_class_of;
     }
     if ((inst & 7) == 2) {
@@ -18791,8 +21639,20 @@ exit_class_of:;
         (opt_nodes + n_11)->aux2 = (opt_nodes + n_11)->aux2 | SI_PERFORMED;
     }
     m_2 = (opt_acts + a)->method;
-    o = *(uint64_t *)(m_2 + 16 + 24);
-    op = ((uint8_t *)(o + 16))[pc];
+    o_2 = ({
+    b = *(uint64_t *)(m_2 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b = ({
+    p_50 = b;
+    while (((p_50 & 7) == 0) && (((*(uint64_t *)(p_50 + 8)) & FWD_TAG) != 0)) {
+        p_50 = (*(uint64_t *)(p_50 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_50;
+    r_follow_2; });
+    }
+    r_bytecodes_of = b;
+    r_bytecodes_of; });
+    op = ((uint8_t *)(o_2 + 16))[pc];
     (opt_nodes + n_11)->state = state_act(a, (int32_t)(pc + ({
     if (op < 0x68) {
         r_length_of = 1;
@@ -18879,205 +21739,205 @@ exit_allocate:;
         goto exit_send_resolved;
     }
     if ((cls == cls_block) && (((jit_flags & JIT_FLAG_CALLS) != 0) && ({
-    p_50 = ({
-    p_49 = *(uint64_t *)(m + 16 + 56);
-    r_method_primitive_4 = (p_49 & 1) != 0 ? (int32_t)((((int64_t)p_49) >> 1) & CM_PRIM_MASK) : 0;
+    p_52 = ({
+    p_51 = *(uint64_t *)(m + 16 + 56);
+    r_method_primitive_4 = (p_51 & 1) != 0 ? (int32_t)((((int64_t)p_51) >> 1) & CM_PRIM_MASK) : 0;
     r_method_primitive_4; });
     ({
     if (!ob_prims_known) {
         ob_prims_known = true;
         memset(ob_prim_kinds, 0, OPT_MAX_PRIM);
-        p_51 = primitive_number_named("at");
-        if ((p_51 > 0) && (p_51 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_51] = 1U;
-        }
-        p_52 = primitive_number_named("atPut");
-        if ((p_52 > 0) && (p_52 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_52] = 2U;
-        }
-        p_53 = primitive_number_named("basicSize");
+        p_53 = primitive_number_named("at");
         if ((p_53 > 0) && (p_53 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_53] = 3U;
+            ob_prim_kinds[p_53] = 1U;
         }
-        p_54 = primitive_number_named("stringAt");
+        p_54 = primitive_number_named("atPut");
         if ((p_54 > 0) && (p_54 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_54] = 4U;
+            ob_prim_kinds[p_54] = 2U;
         }
-        p_55 = primitive_number_named("stringAtPut");
+        p_55 = primitive_number_named("basicSize");
         if ((p_55 > 0) && (p_55 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_55] = 5U;
+            ob_prim_kinds[p_55] = 3U;
         }
-        p_56 = primitive_number_named("class");
+        p_56 = primitive_number_named("stringAt");
         if ((p_56 > 0) && (p_56 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_56] = 6U;
+            ob_prim_kinds[p_56] = 4U;
         }
-        p_57 = primitive_number_named("identical");
+        p_57 = primitive_number_named("stringAtPut");
         if ((p_57 > 0) && (p_57 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_57] = 7U;
+            ob_prim_kinds[p_57] = 5U;
         }
-        p_58 = primitive_number_named("intAdd");
+        p_58 = primitive_number_named("class");
         if ((p_58 > 0) && (p_58 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_58] = 32U;
+            ob_prim_kinds[p_58] = 6U;
         }
-        p_59 = primitive_number_named("intSub");
+        p_59 = primitive_number_named("identical");
         if ((p_59 > 0) && (p_59 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_59] = 33U;
+            ob_prim_kinds[p_59] = 7U;
         }
-        p_60 = primitive_number_named("intLess");
+        p_60 = primitive_number_named("intAdd");
         if ((p_60 > 0) && (p_60 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_60] = 34U;
+            ob_prim_kinds[p_60] = 32U;
         }
-        p_61 = primitive_number_named("intGreater");
+        p_61 = primitive_number_named("intSub");
         if ((p_61 > 0) && (p_61 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_61] = 35U;
+            ob_prim_kinds[p_61] = 33U;
         }
-        p_62 = primitive_number_named("intLessEq");
+        p_62 = primitive_number_named("intLess");
         if ((p_62 > 0) && (p_62 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_62] = 36U;
+            ob_prim_kinds[p_62] = 34U;
         }
-        p_63 = primitive_number_named("intGreaterEq");
+        p_63 = primitive_number_named("intGreater");
         if ((p_63 > 0) && (p_63 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_63] = 37U;
+            ob_prim_kinds[p_63] = 35U;
         }
-        p_64 = primitive_number_named("intEq");
+        p_64 = primitive_number_named("intLessEq");
         if ((p_64 > 0) && (p_64 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_64] = 38U;
+            ob_prim_kinds[p_64] = 36U;
         }
-        p_65 = primitive_number_named("intNotEq");
+        p_65 = primitive_number_named("intGreaterEq");
         if ((p_65 > 0) && (p_65 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_65] = 39U;
+            ob_prim_kinds[p_65] = 37U;
         }
-        p_66 = primitive_number_named("intMul");
+        p_66 = primitive_number_named("intEq");
         if ((p_66 > 0) && (p_66 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_66] = 40U;
+            ob_prim_kinds[p_66] = 38U;
         }
-        p_67 = primitive_number_named("intBitAnd");
+        p_67 = primitive_number_named("intNotEq");
         if ((p_67 > 0) && (p_67 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_67] = 46U;
+            ob_prim_kinds[p_67] = 39U;
         }
-        p_68 = primitive_number_named("intBitOr");
+        p_68 = primitive_number_named("intMul");
         if ((p_68 > 0) && (p_68 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_68] = 47U;
+            ob_prim_kinds[p_68] = 40U;
         }
-        p_69 = primitive_number_named("intMod");
+        p_69 = primitive_number_named("intBitAnd");
         if ((p_69 > 0) && (p_69 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_69] = 42U;
+            ob_prim_kinds[p_69] = 46U;
         }
-        p_70 = primitive_number_named("intBitXor");
+        p_70 = primitive_number_named("intBitOr");
         if ((p_70 > 0) && (p_70 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_70] = 43U;
+            ob_prim_kinds[p_70] = 47U;
         }
-        p_71 = primitive_number_named("intBitShift");
+        p_71 = primitive_number_named("intMod");
         if ((p_71 > 0) && (p_71 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_71] = 44U;
+            ob_prim_kinds[p_71] = 42U;
         }
-        p_72 = primitive_number_named("intFloorDiv");
+        p_72 = primitive_number_named("intBitXor");
         if ((p_72 > 0) && (p_72 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_72] = 45U;
+            ob_prim_kinds[p_72] = 43U;
         }
-        p_73 = primitive_number_named("intQuo");
+        p_73 = primitive_number_named("intBitShift");
         if ((p_73 > 0) && (p_73 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_73] = 48U;
+            ob_prim_kinds[p_73] = 44U;
         }
-        p_74 = primitive_number_named("intRem");
+        p_74 = primitive_number_named("intFloorDiv");
         if ((p_74 > 0) && (p_74 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_74] = 49U;
+            ob_prim_kinds[p_74] = 45U;
         }
-        p_75 = primitive_number_named("charValue");
+        p_75 = primitive_number_named("intQuo");
         if ((p_75 > 0) && (p_75 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_75] = 12U;
+            ob_prim_kinds[p_75] = 48U;
         }
-        p_76 = primitive_number_named("charFromValue");
+        p_76 = primitive_number_named("intRem");
         if ((p_76 > 0) && (p_76 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_76] = 13U;
+            ob_prim_kinds[p_76] = 49U;
         }
-        p_77 = primitive_number_named("floatAdd");
+        p_77 = primitive_number_named("charValue");
         if ((p_77 > 0) && (p_77 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_77] = 64U;
+            ob_prim_kinds[p_77] = 12U;
         }
-        p_78 = primitive_number_named("floatSub");
+        p_78 = primitive_number_named("charFromValue");
         if ((p_78 > 0) && (p_78 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_78] = 65U;
+            ob_prim_kinds[p_78] = 13U;
         }
-        p_79 = primitive_number_named("floatLess");
+        p_79 = primitive_number_named("floatAdd");
         if ((p_79 > 0) && (p_79 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_79] = 66U;
+            ob_prim_kinds[p_79] = 64U;
         }
-        p_80 = primitive_number_named("floatGreater");
+        p_80 = primitive_number_named("floatSub");
         if ((p_80 > 0) && (p_80 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_80] = 67U;
+            ob_prim_kinds[p_80] = 65U;
         }
-        p_81 = primitive_number_named("floatLessEq");
+        p_81 = primitive_number_named("floatLess");
         if ((p_81 > 0) && (p_81 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_81] = 68U;
+            ob_prim_kinds[p_81] = 66U;
         }
-        p_82 = primitive_number_named("floatGreaterEq");
+        p_82 = primitive_number_named("floatGreater");
         if ((p_82 > 0) && (p_82 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_82] = 69U;
+            ob_prim_kinds[p_82] = 67U;
         }
-        p_83 = primitive_number_named("floatEq");
+        p_83 = primitive_number_named("floatLessEq");
         if ((p_83 > 0) && (p_83 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_83] = 70U;
+            ob_prim_kinds[p_83] = 68U;
         }
-        p_84 = primitive_number_named("floatNotEq");
+        p_84 = primitive_number_named("floatGreaterEq");
         if ((p_84 > 0) && (p_84 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_84] = 71U;
+            ob_prim_kinds[p_84] = 69U;
         }
-        p_85 = primitive_number_named("floatMul");
+        p_85 = primitive_number_named("floatEq");
         if ((p_85 > 0) && (p_85 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_85] = 72U;
+            ob_prim_kinds[p_85] = 70U;
         }
-        p_86 = primitive_number_named("floatDiv");
+        p_86 = primitive_number_named("floatNotEq");
         if ((p_86 > 0) && (p_86 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_86] = 73U;
+            ob_prim_kinds[p_86] = 71U;
         }
-        p_87 = primitive_number_named("floatSqrt");
+        p_87 = primitive_number_named("floatMul");
         if ((p_87 > 0) && (p_87 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_87] = 8U;
+            ob_prim_kinds[p_87] = 72U;
         }
-        p_88 = primitive_number_named("basicNew");
+        p_88 = primitive_number_named("floatDiv");
         if ((p_88 > 0) && (p_88 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_88] = 9U;
+            ob_prim_kinds[p_88] = 73U;
         }
-        p_89 = primitive_number_named("basicNew:");
+        p_89 = primitive_number_named("floatSqrt");
         if ((p_89 > 0) && (p_89 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_89] = 10U;
+            ob_prim_kinds[p_89] = 8U;
         }
-        p_90 = primitive_number_named("closureValue");
+        p_90 = primitive_number_named("basicNew");
         if ((p_90 > 0) && (p_90 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_90] = 11U;
+            ob_prim_kinds[p_90] = 9U;
         }
-        p_91 = primitive_number_named("replaceFromToWithStartingAt");
+        p_91 = primitive_number_named("basicNew:");
         if ((p_91 > 0) && (p_91 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_91] = 14U;
+            ob_prim_kinds[p_91] = 10U;
         }
-        p_92 = primitive_number_named("stringHash");
+        p_92 = primitive_number_named("closureValue");
         if ((p_92 > 0) && (p_92 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_92] = 15U;
+            ob_prim_kinds[p_92] = 11U;
         }
-        p_93 = primitive_number_named("stringCompare");
+        p_93 = primitive_number_named("replaceFromToWithStartingAt");
         if ((p_93 > 0) && (p_93 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_93] = 16U;
+            ob_prim_kinds[p_93] = 14U;
+        }
+        p_94 = primitive_number_named("stringHash");
+        if ((p_94 > 0) && (p_94 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_94] = 15U;
+        }
+        p_95 = primitive_number_named("stringCompare");
+        if ((p_95 > 0) && (p_95 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_95] = 16U;
         }
     }
-    if ((p_50 <= 0) || (p_50 >= OPT_MAX_PRIM)) {
+    if ((p_52 <= 0) || (p_52 >= OPT_MAX_PRIM)) {
         r_prim_kind_of_2 = 0;
         goto exit_prim_kind_of_2;
     }
-    r_prim_kind_of_2 = (int32_t)ob_prim_kinds[p_50];
+    r_prim_kind_of_2 = (int32_t)ob_prim_kinds[p_52];
 exit_prim_kind_of_2:;
     r_prim_kind_of_2; }) == OPK_CLOSURE; }))) {
         k = -1;
-        o_2 = object_memory_special(SO_SPECIAL_SELECTORS);
-        if (*(uint64_t *)(o_2 + 16 + 168) == sel) {
+        o_3 = object_memory_special(SO_SPECIAL_SELECTORS);
+        if (*(uint64_t *)(o_3 + 16 + 168) == sel) {
             k = 21;
         }
-        o_3 = object_memory_special(SO_SPECIAL_SELECTORS);
-        if (*(uint64_t *)(o_3 + 16 + 176) == sel) {
+        o_4 = object_memory_special(SO_SPECIAL_SELECTORS);
+        if (*(uint64_t *)(o_4 + 16 + 176) == sel) {
             k = 22;
         }
-        o_4 = object_memory_special(SO_SPECIAL_SELECTORS);
-        if (*(uint64_t *)(o_4 + 16 + 240) == sel) {
+        o_5 = object_memory_special(SO_SPECIAL_SELECTORS);
+        if (*(uint64_t *)(o_5 + 16 + 240) == sel) {
             k = 30;
         }
         if (k < 0) {
@@ -19108,8 +21968,20 @@ exit_prim_kind_of_2:;
                 (opt_nodes + n_17)->aux2 = (opt_nodes + n_17)->aux2 | SI_PERFORMED;
             }
             m_3 = (opt_acts + a)->method;
-            o_5 = *(uint64_t *)(m_3 + 16 + 24);
-            op_2 = ((uint8_t *)(o_5 + 16))[pc];
+            o_6 = ({
+    b_2 = *(uint64_t *)(m_3 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_2 = ({
+    p_96 = b_2;
+    while (((p_96 & 7) == 0) && (((*(uint64_t *)(p_96 + 8)) & FWD_TAG) != 0)) {
+        p_96 = (*(uint64_t *)(p_96 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_3 = p_96;
+    r_follow_3; });
+    }
+    r_bytecodes_of_2 = b_2;
+    r_bytecodes_of_2; });
+            op_2 = ((uint8_t *)(o_6 + 16))[pc];
             (opt_nodes + n_17)->state = state_act(a, (int32_t)(pc + ({
     if (op_2 < 0x68) {
         r_length_of_2 = 1;
@@ -19214,8 +22086,20 @@ exit_length_of_2:;
         (opt_nodes + n_22)->aux2 = (opt_nodes + n_22)->aux2 | SI_PERFORMED;
     }
     m_4 = (opt_acts + a)->method;
-    o_6 = *(uint64_t *)(m_4 + 16 + 24);
-    op_3 = ((uint8_t *)(o_6 + 16))[pc];
+    o_7 = ({
+    b_3 = *(uint64_t *)(m_4 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_3 = ({
+    p_97 = b_3;
+    while (((p_97 & 7) == 0) && (((*(uint64_t *)(p_97 + 8)) & FWD_TAG) != 0)) {
+        p_97 = (*(uint64_t *)(p_97 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_4 = p_97;
+    r_follow_4; });
+    }
+    r_bytecodes_of_3 = b_3;
+    r_bytecodes_of_3; });
+    op_3 = ((uint8_t *)(o_7 + 16))[pc];
     (opt_nodes + n_22)->state = state_act(a, (int32_t)(pc + ({
     if (op_3 < 0x68) {
         r_length_of_3 = 1;
@@ -19297,192 +22181,192 @@ exit_write_5:;
         goto exit_send_resolved;
     }
     if (((jit_flags & JIT_FLAG_PRIMS) != 0) && ({
-    p_95 = ({
-    p_94 = *(uint64_t *)(m + 16 + 56);
-    r_method_primitive_5 = (p_94 & 1) != 0 ? (int32_t)((((int64_t)p_94) >> 1) & CM_PRIM_MASK) : 0;
+    p_99 = ({
+    p_98 = *(uint64_t *)(m + 16 + 56);
+    r_method_primitive_5 = (p_98 & 1) != 0 ? (int32_t)((((int64_t)p_98) >> 1) & CM_PRIM_MASK) : 0;
     r_method_primitive_5; });
     if (!((({
     if (!ob_prims_known) {
         ob_prims_known = true;
         memset(ob_prim_kinds, 0, OPT_MAX_PRIM);
-        p_96 = primitive_number_named("at");
-        if ((p_96 > 0) && (p_96 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_96] = 1U;
-        }
-        p_97 = primitive_number_named("atPut");
-        if ((p_97 > 0) && (p_97 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_97] = 2U;
-        }
-        p_98 = primitive_number_named("basicSize");
-        if ((p_98 > 0) && (p_98 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_98] = 3U;
-        }
-        p_99 = primitive_number_named("stringAt");
-        if ((p_99 > 0) && (p_99 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_99] = 4U;
-        }
-        p_100 = primitive_number_named("stringAtPut");
+        p_100 = primitive_number_named("at");
         if ((p_100 > 0) && (p_100 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_100] = 5U;
+            ob_prim_kinds[p_100] = 1U;
         }
-        p_101 = primitive_number_named("class");
+        p_101 = primitive_number_named("atPut");
         if ((p_101 > 0) && (p_101 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_101] = 6U;
+            ob_prim_kinds[p_101] = 2U;
         }
-        p_102 = primitive_number_named("identical");
+        p_102 = primitive_number_named("basicSize");
         if ((p_102 > 0) && (p_102 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_102] = 7U;
+            ob_prim_kinds[p_102] = 3U;
         }
-        p_103 = primitive_number_named("intAdd");
+        p_103 = primitive_number_named("stringAt");
         if ((p_103 > 0) && (p_103 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_103] = 32U;
+            ob_prim_kinds[p_103] = 4U;
         }
-        p_104 = primitive_number_named("intSub");
+        p_104 = primitive_number_named("stringAtPut");
         if ((p_104 > 0) && (p_104 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_104] = 33U;
+            ob_prim_kinds[p_104] = 5U;
         }
-        p_105 = primitive_number_named("intLess");
+        p_105 = primitive_number_named("class");
         if ((p_105 > 0) && (p_105 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_105] = 34U;
+            ob_prim_kinds[p_105] = 6U;
         }
-        p_106 = primitive_number_named("intGreater");
+        p_106 = primitive_number_named("identical");
         if ((p_106 > 0) && (p_106 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_106] = 35U;
+            ob_prim_kinds[p_106] = 7U;
         }
-        p_107 = primitive_number_named("intLessEq");
+        p_107 = primitive_number_named("intAdd");
         if ((p_107 > 0) && (p_107 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_107] = 36U;
+            ob_prim_kinds[p_107] = 32U;
         }
-        p_108 = primitive_number_named("intGreaterEq");
+        p_108 = primitive_number_named("intSub");
         if ((p_108 > 0) && (p_108 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_108] = 37U;
+            ob_prim_kinds[p_108] = 33U;
         }
-        p_109 = primitive_number_named("intEq");
+        p_109 = primitive_number_named("intLess");
         if ((p_109 > 0) && (p_109 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_109] = 38U;
+            ob_prim_kinds[p_109] = 34U;
         }
-        p_110 = primitive_number_named("intNotEq");
+        p_110 = primitive_number_named("intGreater");
         if ((p_110 > 0) && (p_110 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_110] = 39U;
+            ob_prim_kinds[p_110] = 35U;
         }
-        p_111 = primitive_number_named("intMul");
+        p_111 = primitive_number_named("intLessEq");
         if ((p_111 > 0) && (p_111 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_111] = 40U;
+            ob_prim_kinds[p_111] = 36U;
         }
-        p_112 = primitive_number_named("intBitAnd");
+        p_112 = primitive_number_named("intGreaterEq");
         if ((p_112 > 0) && (p_112 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_112] = 46U;
+            ob_prim_kinds[p_112] = 37U;
         }
-        p_113 = primitive_number_named("intBitOr");
+        p_113 = primitive_number_named("intEq");
         if ((p_113 > 0) && (p_113 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_113] = 47U;
+            ob_prim_kinds[p_113] = 38U;
         }
-        p_114 = primitive_number_named("intMod");
+        p_114 = primitive_number_named("intNotEq");
         if ((p_114 > 0) && (p_114 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_114] = 42U;
+            ob_prim_kinds[p_114] = 39U;
         }
-        p_115 = primitive_number_named("intBitXor");
+        p_115 = primitive_number_named("intMul");
         if ((p_115 > 0) && (p_115 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_115] = 43U;
+            ob_prim_kinds[p_115] = 40U;
         }
-        p_116 = primitive_number_named("intBitShift");
+        p_116 = primitive_number_named("intBitAnd");
         if ((p_116 > 0) && (p_116 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_116] = 44U;
+            ob_prim_kinds[p_116] = 46U;
         }
-        p_117 = primitive_number_named("intFloorDiv");
+        p_117 = primitive_number_named("intBitOr");
         if ((p_117 > 0) && (p_117 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_117] = 45U;
+            ob_prim_kinds[p_117] = 47U;
         }
-        p_118 = primitive_number_named("intQuo");
+        p_118 = primitive_number_named("intMod");
         if ((p_118 > 0) && (p_118 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_118] = 48U;
+            ob_prim_kinds[p_118] = 42U;
         }
-        p_119 = primitive_number_named("intRem");
+        p_119 = primitive_number_named("intBitXor");
         if ((p_119 > 0) && (p_119 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_119] = 49U;
+            ob_prim_kinds[p_119] = 43U;
         }
-        p_120 = primitive_number_named("charValue");
+        p_120 = primitive_number_named("intBitShift");
         if ((p_120 > 0) && (p_120 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_120] = 12U;
+            ob_prim_kinds[p_120] = 44U;
         }
-        p_121 = primitive_number_named("charFromValue");
+        p_121 = primitive_number_named("intFloorDiv");
         if ((p_121 > 0) && (p_121 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_121] = 13U;
+            ob_prim_kinds[p_121] = 45U;
         }
-        p_122 = primitive_number_named("floatAdd");
+        p_122 = primitive_number_named("intQuo");
         if ((p_122 > 0) && (p_122 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_122] = 64U;
+            ob_prim_kinds[p_122] = 48U;
         }
-        p_123 = primitive_number_named("floatSub");
+        p_123 = primitive_number_named("intRem");
         if ((p_123 > 0) && (p_123 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_123] = 65U;
+            ob_prim_kinds[p_123] = 49U;
         }
-        p_124 = primitive_number_named("floatLess");
+        p_124 = primitive_number_named("charValue");
         if ((p_124 > 0) && (p_124 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_124] = 66U;
+            ob_prim_kinds[p_124] = 12U;
         }
-        p_125 = primitive_number_named("floatGreater");
+        p_125 = primitive_number_named("charFromValue");
         if ((p_125 > 0) && (p_125 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_125] = 67U;
+            ob_prim_kinds[p_125] = 13U;
         }
-        p_126 = primitive_number_named("floatLessEq");
+        p_126 = primitive_number_named("floatAdd");
         if ((p_126 > 0) && (p_126 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_126] = 68U;
+            ob_prim_kinds[p_126] = 64U;
         }
-        p_127 = primitive_number_named("floatGreaterEq");
+        p_127 = primitive_number_named("floatSub");
         if ((p_127 > 0) && (p_127 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_127] = 69U;
+            ob_prim_kinds[p_127] = 65U;
         }
-        p_128 = primitive_number_named("floatEq");
+        p_128 = primitive_number_named("floatLess");
         if ((p_128 > 0) && (p_128 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_128] = 70U;
+            ob_prim_kinds[p_128] = 66U;
         }
-        p_129 = primitive_number_named("floatNotEq");
+        p_129 = primitive_number_named("floatGreater");
         if ((p_129 > 0) && (p_129 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_129] = 71U;
+            ob_prim_kinds[p_129] = 67U;
         }
-        p_130 = primitive_number_named("floatMul");
+        p_130 = primitive_number_named("floatLessEq");
         if ((p_130 > 0) && (p_130 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_130] = 72U;
+            ob_prim_kinds[p_130] = 68U;
         }
-        p_131 = primitive_number_named("floatDiv");
+        p_131 = primitive_number_named("floatGreaterEq");
         if ((p_131 > 0) && (p_131 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_131] = 73U;
+            ob_prim_kinds[p_131] = 69U;
         }
-        p_132 = primitive_number_named("floatSqrt");
+        p_132 = primitive_number_named("floatEq");
         if ((p_132 > 0) && (p_132 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_132] = 8U;
+            ob_prim_kinds[p_132] = 70U;
         }
-        p_133 = primitive_number_named("basicNew");
+        p_133 = primitive_number_named("floatNotEq");
         if ((p_133 > 0) && (p_133 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_133] = 9U;
+            ob_prim_kinds[p_133] = 71U;
         }
-        p_134 = primitive_number_named("basicNew:");
+        p_134 = primitive_number_named("floatMul");
         if ((p_134 > 0) && (p_134 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_134] = 10U;
+            ob_prim_kinds[p_134] = 72U;
         }
-        p_135 = primitive_number_named("closureValue");
+        p_135 = primitive_number_named("floatDiv");
         if ((p_135 > 0) && (p_135 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_135] = 11U;
+            ob_prim_kinds[p_135] = 73U;
         }
-        p_136 = primitive_number_named("replaceFromToWithStartingAt");
+        p_136 = primitive_number_named("floatSqrt");
         if ((p_136 > 0) && (p_136 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_136] = 14U;
+            ob_prim_kinds[p_136] = 8U;
         }
-        p_137 = primitive_number_named("stringHash");
+        p_137 = primitive_number_named("basicNew");
         if ((p_137 > 0) && (p_137 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_137] = 15U;
+            ob_prim_kinds[p_137] = 9U;
         }
-        p_138 = primitive_number_named("stringCompare");
+        p_138 = primitive_number_named("basicNew:");
         if ((p_138 > 0) && (p_138 < OPT_MAX_PRIM)) {
-            ob_prim_kinds[p_138] = 16U;
+            ob_prim_kinds[p_138] = 10U;
+        }
+        p_139 = primitive_number_named("closureValue");
+        if ((p_139 > 0) && (p_139 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_139] = 11U;
+        }
+        p_140 = primitive_number_named("replaceFromToWithStartingAt");
+        if ((p_140 > 0) && (p_140 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_140] = 14U;
+        }
+        p_141 = primitive_number_named("stringHash");
+        if ((p_141 > 0) && (p_141 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_141] = 15U;
+        }
+        p_142 = primitive_number_named("stringCompare");
+        if ((p_142 > 0) && (p_142 < OPT_MAX_PRIM)) {
+            ob_prim_kinds[p_142] = 16U;
         }
     }
-    if ((p_95 <= 0) || (p_95 >= OPT_MAX_PRIM)) {
+    if ((p_99 <= 0) || (p_99 >= OPT_MAX_PRIM)) {
         r_prim_kind_of_3 = 0;
         goto exit_prim_kind_of_3;
     }
-    r_prim_kind_of_3 = (int32_t)ob_prim_kinds[p_95];
+    r_prim_kind_of_3 = (int32_t)ob_prim_kinds[p_99];
 exit_prim_kind_of_3:;
     r_prim_kind_of_3; }) == OPK_REPLACE) && (n == 4))) {
         r_replace = false;
@@ -19541,8 +22425,20 @@ exit_prim_kind_of_3:;
         (opt_nodes + n_29)->aux2 = (opt_nodes + n_29)->aux2 | SI_PERFORMED;
     }
     m_5 = (opt_acts + a)->method;
-    o_7 = *(uint64_t *)(m_5 + 16 + 24);
-    op_4 = ((uint8_t *)(o_7 + 16))[pc];
+    o_8 = ({
+    b_4 = *(uint64_t *)(m_5 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_4 = ({
+    p_143 = b_4;
+    while (((p_143 & 7) == 0) && (((*(uint64_t *)(p_143 + 8)) & FWD_TAG) != 0)) {
+        p_143 = (*(uint64_t *)(p_143 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_5 = p_143;
+    r_follow_5; });
+    }
+    r_bytecodes_of_4 = b_4;
+    r_bytecodes_of_4; });
+    op_4 = ((uint8_t *)(o_8 + 16))[pc];
     (opt_nodes + n_29)->state = state_act(a, (int32_t)(pc + ({
     if (op_4 < 0x68) {
         r_length_of_4 = 1;
@@ -19632,11 +22528,11 @@ exit_replace:;
         goto exit_send_resolved;
     }
     if ((({
-    p_139 = *(uint64_t *)(m + 16 + 56);
-    r_method_primitive_6 = (p_139 & 1) != 0 ? (int32_t)((((int64_t)p_139) >> 1) & CM_PRIM_MASK) : 0;
+    p_144 = *(uint64_t *)(m + 16 + 56);
+    r_method_primitive_6 = (p_144 & 1) != 0 ? (int32_t)((((int64_t)p_144) >> 1) & CM_PRIM_MASK) : 0;
     r_method_primitive_6; }) != 0) && (((jit_flags & JIT_FLAG_PRIMS) != 0) && inline_primitive(({
-    p_140 = *(uint64_t *)(m + 16 + 56);
-    r_method_primitive_7 = (p_140 & 1) != 0 ? (int32_t)((((int64_t)p_140) >> 1) & CM_PRIM_MASK) : 0;
+    p_145 = *(uint64_t *)(m + 16 + 56);
+    r_method_primitive_7 = (p_145 & 1) != 0 ? (int32_t)((((int64_t)p_145) >> 1) & CM_PRIM_MASK) : 0;
     r_method_primitive_7; }), cls, n, pc, a, r))) {
         goto exit_send_resolved;
     }
@@ -19672,8 +22568,20 @@ exit_replace:;
         (opt_nodes + n_35)->aux2 = (opt_nodes + n_35)->aux2 | SI_PERFORMED;
     }
     m_6 = (opt_acts + a)->method;
-    o_8 = *(uint64_t *)(m_6 + 16 + 24);
-    op_5 = ((uint8_t *)(o_8 + 16))[pc];
+    o_9 = ({
+    b_5 = *(uint64_t *)(m_6 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_5 = ({
+    p_146 = b_5;
+    while (((p_146 & 7) == 0) && (((*(uint64_t *)(p_146 + 8)) & FWD_TAG) != 0)) {
+        p_146 = (*(uint64_t *)(p_146 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_6 = p_146;
+    r_follow_6; });
+    }
+    r_bytecodes_of_5 = b_5;
+    r_bytecodes_of_5; });
+    op_5 = ((uint8_t *)(o_9 + 16))[pc];
     (opt_nodes + n_35)->state = state_act(a, (int32_t)(pc + ({
     if (op_5 < 0x68) {
         r_length_of_5 = 1;
@@ -19771,6 +22679,10 @@ static int32_t state_act(int32_t a, int32_t pc, int32_t d, int32_t lp)
     int32_t v;
     uint64_t r_live_slots_at;
     oop m;
+    uint64_t r_bytecodes_of;
+    uint64_t b;
+    uint64_t r_follow;
+    uint64_t p_2;
     int32_t i;
     int32_t i_2;
     int32_t v_2;
@@ -19785,6 +22697,10 @@ static int32_t state_act(int32_t a, int32_t pc, int32_t d, int32_t lp)
     int32_t p;
     int32_t pc_2;
     oop m_2;
+    uint64_t r_bytecodes_of_2;
+    uint64_t b_2;
+    uint64_t r_follow_2;
+    uint64_t p_3;
     uint64_t o;
     uint8_t op;
     int64_t r_length_of;
@@ -19792,8 +22708,12 @@ static int32_t state_act(int32_t a, int32_t pc, int32_t d, int32_t lp)
     int32_t pc_4;
     int32_t r_receiver_slot_at;
     oop m_3;
+    uint64_t r_bytecodes_of_3;
+    uint64_t b_3;
+    uint64_t r_follow_3;
+    uint64_t p_5;
     uint64_t o_2;
-    uint8_t *p_2;
+    uint8_t *p_4;
     int r_pushes_of;
     uint8_t op_2;
     int32_t r_send_argc_of;
@@ -19816,7 +22736,19 @@ static int32_t state_act(int32_t a, int32_t pc, int32_t d, int32_t lp)
         live = ({
     if ((lp < 0) || ({
     m = (opt_acts + a)->method;
-    lp >= (int32_t)byte_size(*(uint64_t *)(m + 16 + 24)); })) {
+    lp >= (int32_t)byte_size(({
+    b = *(uint64_t *)(m + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b = ({
+    p_2 = b;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)(p_2 + 8)) & FWD_TAG) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p_2;
+    r_follow; });
+    }
+    r_bytecodes_of = b;
+    r_bytecodes_of; })); })) {
         r_live_slots_at = 18446744073709551615ULL;
         goto exit_live_slots_at;
     }
@@ -19853,7 +22785,19 @@ exit_live_slots_at:;
     if (p >= 0) {
         pc_2 = ac->send_pc;
         m_2 = (opt_acts + p)->method;
-        o = *(uint64_t *)(m_2 + 16 + 24);
+        o = ({
+    b_2 = *(uint64_t *)(m_2 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_2 = ({
+    p_3 = b_2;
+    while (((p_3 & 7) == 0) && (((*(uint64_t *)(p_3 + 8)) & FWD_TAG) != 0)) {
+        p_3 = (*(uint64_t *)(p_3 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_3;
+    r_follow_2; });
+    }
+    r_bytecodes_of_2 = b_2;
+    r_bytecodes_of_2; });
         op = ((uint8_t *)(o + 16))[pc_2];
         pc_3 = (int32_t)(ac->send_pc + ({
     if (op < 0x68) {
@@ -19918,19 +22862,31 @@ exit_length_of:;
         pc_4 = ac->send_pc;
         d_2 = ({
     m_3 = (opt_acts + p)->method;
-    o_2 = *(uint64_t *)(m_3 + 16 + 24);
-    p_2 = (uint8_t *)(o_2 + 16) + pc_4;
+    o_2 = ({
+    b_3 = *(uint64_t *)(m_3 + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        b_3 = ({
+    p_5 = b_3;
+    while (((p_5 & 7) == 0) && (((*(uint64_t *)(p_5 + 8)) & FWD_TAG) != 0)) {
+        p_5 = (*(uint64_t *)(p_5 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_3 = p_5;
+    r_follow_3; });
+    }
+    r_bytecodes_of_3 = b_3;
+    r_bytecodes_of_3; });
+    p_4 = (uint8_t *)(o_2 + 16) + pc_4;
     if (({
-    op_2 = p_2[0];
+    op_2 = p_4[0];
     r_pushes_of = ((op_2 >= 0x97) && (op_2 <= 0x9F)) || ((op_2 >= 0xF0) && (op_2 < 0xFC)) ? 2 : 0;
     r_pushes_of; }) > 0) {
         r_receiver_slot_at = (int32_t)ob_ana_depth[(opt_acts + p)->ana + pc_4];
         goto exit_receiver_slot_at;
     }
     r_receiver_slot_at = (int32_t)ob_ana_depth[(opt_acts + p)->ana + pc_4] - ({
-    op_3 = p_2[0];
+    op_3 = p_4[0];
     if ((op_3 == 0x8D) || (op_3 == 0x8E)) {
-        r_send_argc_of = (int32_t)p_2[2];
+        r_send_argc_of = (int32_t)p_4[2];
         goto exit_send_argc_of;
     }
     if (op_3 >= 0xC0) {
@@ -19947,7 +22903,7 @@ exit_length_of:;
         goto exit_send_argc_of;
     }
     if ((op_3 >= 0x97) && (op_3 <= 0x99)) {
-        k_2 = p_2[3] - 0xA0;
+        k_2 = p_4[3] - 0xA0;
         r_send_argc_of = (k_2 == 19) || (k_2 == 20) ? 1 : special_argc[k_2];
         goto exit_send_argc_of;
     }

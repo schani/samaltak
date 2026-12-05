@@ -162,6 +162,7 @@ primVMStats
 primFlushMethodCache
 	<vmPrimitive: 165 name: 'flushMethodCache'>
 	interpreter flushMethodCache.
+	interpreter clearLookedUpMDs.
 	jit methodsChanged.
 	jit optMethodsChanged: memory nilOop.
 	self answer: self receiver

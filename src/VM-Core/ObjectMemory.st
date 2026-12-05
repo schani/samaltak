@@ -1,5 +1,5 @@
 VMCoreModule subclass: #ObjectMemory
-	instanceVariableNames: 'nilOop trueOop falseOop specialsOop clsSmallint clsChar clsSmallfloat clsBoxedfloat clsArray clsContext clsBlock clsPoint clsBytestring clsBytearray clsMessage hashBox rootStack rootCount largeObjectBytes sampleMark wordHash'
+	instanceVariableNames: 'nilOop trueOop falseOop specialsOop clsSmallint clsChar clsSmallfloat clsBoxedfloat clsArray clsContext clsBlock clsPoint clsBytestring clsBytearray clsMessage clsCompiledMethod clsMethodDict hashBox rootStack rootCount largeObjectBytes sampleMark wordHash'
 	classVariableNames: 'MAX_ROOTS'
 	package: 'VM-Core'!
 
@@ -9,7 +9,7 @@ ObjectMemory comment: 'Object memory: special objects, allocation (bump allocati
 declarations
 	^#((nilOop oop) (trueOop oop) (falseOop oop) (specialsOop oop)
 		(clsSmallint oop) (clsChar oop) (clsSmallfloat oop) (clsBoxedfloat oop) (clsArray oop) (clsContext oop)
-		(clsBlock oop) (clsPoint oop) (clsBytestring oop) (clsBytearray oop) (clsMessage oop)
+		(clsBlock oop) (clsPoint oop) (clsBytestring oop) (clsBytearray oop) (clsMessage oop) (clsCompiledMethod oop) (clsMethodDict oop)
 		(hashBox 'uint64_t[1]' #(16r5A4D414C54414B))
 		(rootStack 'oop *[MAX_ROOTS]') (rootCount int32_t)
 		(largeObjectBytes size_t 262144)
@@ -95,7 +95,7 @@ rootAt: i
 !ObjectMemory methodsFor: 'special objects'!
 refreshSpecials
 	<function>
-	| s |
+	| s md |
 	s := self slotsOf: specialsOop.
 	nilOop := s at: SO_NIL.
 	falseOop := s at: SO_FALSE.
@@ -110,7 +110,45 @@ refreshSpecials
 	clsPoint := s at: SO_POINT.
 	clsBytestring := s at: SO_BYTESTRING.
 	clsBytearray := s at: SO_BYTEARRAY.
-	clsMessage := s at: SO_MESSAGE
+	clsMessage := s at: SO_MESSAGE.
+	clsCompiledMethod := self special: SO_COMPILEDMETHOD.
+	clsMethodDict := nilOop.
+	((self isPtr: clsArray) and: [clsArray ~= nilOop and: [(self numSlots: clsArray) > BEH_METHODDICT]]) ifTrue: [
+		md := self loadRef: clsArray at: BEH_METHODDICT.
+		((self isPtr: md) and: [md ~= nilOop]) ifTrue: [clsMethodDict := self rawClass: md]]
+!
+isMethodOrMDClass: c
+	"True if c is CompiledMethod, MethodDictionary, or a subclass of either."
+	<function>
+	| cur |
+	cur := c.
+	[(self isPtr: cur) and: [cur ~= nilOop]] whileTrue: [
+		((clsCompiledMethod ~= nilOop and: [cur = clsCompiledMethod])
+			or: [clsMethodDict ~= nilOop and: [cur = clsMethodDict]]) ifTrue: [^true].
+		cur := self loadRef: cur at: BEH_SUPERCLASS].
+	^false
+!
+isMethodOrMDOrRootClass: c
+	"True if c is nil (unbound method), a root class (ProtoObject), Object (superclass of CompiledMethod/MethodDictionary), or CompiledMethod/MethodDictionary (or subclass)."
+	<function>
+	| sup |
+	((self isPtr: c) and: [c ~= nilOop]) ifFalse: [^true].
+	sup := self loadRef: c at: BEH_SUPERCLASS.
+	sup = nilOop ifTrue: [^true].
+	(clsCompiledMethod ~= nilOop and: [c = (self loadRef: clsCompiledMethod at: BEH_SUPERCLASS)]) ifTrue: [^true].
+	(clsMethodDict ~= nilOop and: [c = (self loadRef: clsMethodDict at: BEH_SUPERCLASS)]) ifTrue: [^true].
+	^self isMethodOrMDClass: c
+!
+isMethodOrMD: o
+	"True if o is an instance of CompiledMethod, MethodDictionary, or a subclass of either."
+	<function>
+	| c |
+	(self isPtr: o) ifFalse: [^false].
+	c := self rawClass: o.
+	(clsCompiledMethod ~= nilOop and: [c = clsCompiledMethod]) ifTrue: [^true].
+	(clsMethodDict ~= nilOop and: [c = clsMethodDict]) ifTrue: [^true].
+	((self isPtr: c) and: [c ~= nilOop]) ifFalse: [^false].
+	^self isMethodOrMDClass: (self loadRef: c at: BEH_SUPERCLASS)
 !
 special: index
 	"The special objects array, 0-based."
@@ -230,6 +268,56 @@ indexableSize: o
 	(f = 10 or: [f = 11]) ifTrue: [^self word32Size: o].
 	f >= F_BYTES ifTrue: [^self byteSize: o].
 	^0
+!
+isEagerKind: s
+	"s is one of the classes whose instances the VM reads directly."
+	<function>
+	| md |
+	s = (self special: SO_COMPILEDMETHOD) ifTrue: [^true].
+	s = self clsContext ifTrue: [^true].
+	s = self clsBlock ifTrue: [^true].
+	s = (self special: SO_ASSOCIATION) ifTrue: [^true].
+	s = (self special: SO_PROCESS) ifTrue: [^true].
+	s = (self loadRef: (self special: SO_SEMAPHORE) at: BEH_SUPERCLASS) ifTrue: [^true].
+	s = (self special: SO_MESSAGE) ifTrue: [^true].
+	s = (self rawClass: (self special: SO_PROCESSOR)) ifTrue: [^true].
+	md := self loadRef: self clsArray at: BEH_METHODDICT.
+	"(during a scavenge a young method dictionary may have been copied already)"
+	((self header: md) bitAnd: H_FORWARDED) ~= 0 ifTrue: [md := self rawClass: md].
+	^s = (self rawClass: md)
+!
+forwardsEagerly: o
+	"o is read by the VM without a send or a class check, so becomeForward: replaces the references to it at once (a full GC and a heap scan) instead of leaving a forwarder: nil, true, false and the other special objects, classes and metaclasses, and the instances of the VM's kinds (CompiledMethod, Context, BlockClosure, Association, Symbol, Process, LinkedList and Semaphore, ProcessorScheduler, Message, MethodDictionary)."
+	<function>
+	| sp c meta s |
+	(o = nilOop or: [o = trueOop or: [o = falseOop]]) ifTrue: [^true].
+	sp := self specialsOop.
+	o = sp ifTrue: [^true].
+	o = (self loadRef: (self special: SO_PROCESSOR) at: SCHED_LISTS) ifTrue: [^true].
+	0 to: (self numSlots: sp) asInt64 - 1 do: [:i | (self loadRef: sp at: i) = o ifTrue: [^true]].
+	c := self rawClass: o.
+	meta := self rawClass: (self rawClass: self clsArray).
+	(c = meta or: [(self rawClass: c) = meta]) ifTrue: [^true].
+	(c = (self special: SO_BYTESYMBOL) or: [c = (self special: SO_WIDESYMBOL)]) ifTrue: [^true].
+	s := c.
+	[(self isPtr: s) and: [s ~= self nilOop]] whileTrue: [
+		(self isEagerKind: s) ifTrue: [^true].
+		s := self loadRef: s at: BEH_SUPERCLASS].
+	^false
+!
+isPermanentlyEager: o
+	"o is never forwarded lazily, whatever happens later (special objects and SCHED_LISTS slots can be overwritten): immediates, nil/true/false, classes and metaclasses."
+	<function>
+	| r m |
+	(self isPtr: o) ifFalse: [^true].
+	(o = nilOop or: [o = trueOop or: [o = falseOop]]) ifTrue: [^true].
+	r := self rawClass: o.
+	(self isPtr: r) ifFalse: [^false].
+	m := self rawClass: r.
+	(self isPtr: m) ifFalse: [^false].
+	r := self rawClass: m.
+	(self isPtr: r) ifFalse: [^false].
+	^m = (self rawClass: r)
 ! !
 
 !ObjectMemory methodsFor: 'allocation'!

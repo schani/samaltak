@@ -104,7 +104,7 @@ rect: r into: out
 	| v |
 	((self isPtr: r) and: [(self formatOf: r) = F_VAR and: [(self numSlots: r) = 4]]) ifFalse: [^false].
 	0 to: 3 do: [:i |
-		v := self loadRef: r at: i.
+		v := self element: r at: i.
 		(self isInt: v) ifFalse: [^false].
 		out at: i put: (self intVal: v) asInt32].
 	^true
@@ -410,7 +410,7 @@ slot: a at: i
 	"SmallInteger slot i of a (bad set if it is none)."
 	<function>
 	| o |
-	o := self loadRef: a at: i.
+	o := self element: a at: i.
 	(self isInt: o) ifFalse: [
 		bad := true.
 		^0].
@@ -421,7 +421,7 @@ floatSlot: a at: i
 	<returns: 'double'>
 	| d |
 	d := self local: 'double'.
-	(self numberOf: (self loadRef: a at: i) into: d) ifFalse: [bad := true].
+	(self numberOf: (self element: a at: i) into: d) ifFalse: [bad := true].
 	^d value
 !
 pointerSlot: a at: i
@@ -430,7 +430,7 @@ pointerSlot: a at: i
 	<returns: 'uint8_t *'>
 	| w |
 	w := self local: 'uint64_t'.
-	(memory u64Of: (self loadRef: a at: i) into: w) ifFalse: [bad := true].
+	(memory u64Of: (self element: a at: i) into: w) ifFalse: [bad := true].
 	^self cCoerce: w value to: 'uint8_t *'
 !
 isFormat: f
@@ -477,8 +477,8 @@ primRasterDraw
 	st textureWidth: (self slot: a at: 18).
 	st textureHeight: (self slot: a at: 19).
 	st textureFormat: (self slot: a at: 20) asInt32.
-	st linear: (self loadRef: a at: 21) = memory trueOop.
-	st wrap: (self loadRef: a at: 22) = memory trueOop.
+	st linear: (self element: a at: 21) = memory trueOop.
+	st wrap: (self element: a at: 22) = memory trueOop.
 	v := self addressArg: 1.
 	first := self intArg: 2.
 	n := self intArg: 3.

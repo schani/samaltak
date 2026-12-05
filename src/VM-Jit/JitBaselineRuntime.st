@@ -1,5 +1,5 @@
 VMCoreModule subclass: #JitBaselineRuntime
-	instanceVariableNames: 'compiler stubs cache asm analysis feedback oopSlots oopSlotCount youngSlots youngSlotCount youngSlotsOverflow megaTable blockTable primKinds primOps primKindsReady nilScanned nilInline nilFound statMisses statLinks statPics statMegas statBlockMisses statPrimCalls statWalks'
+	instanceVariableNames: 'compiler stubs cache asm analysis feedback oopSlots oopSlotCount youngSlots youngSlotCount youngSlotsOverflow megaTable blockTable primKinds primOps primKindsReady nilScanned nilInline nilFound nilMethods statMisses statLinks statPics statMegas statBlockMisses statPrimCalls statWalks'
 	classVariableNames: 'BL_BLOCK_CACHE BL_BLOCK_WORDS BL_MAX_OOP_SLOTS BL_MAX_YOUNG_SLOTS BL_MEGA_CACHE BL_MEGA_WORDS BL_PIC_CASES BL_SITE_MEGA PK_AT PK_AT_PUT PK_BASIC_SIZE PK_BASICNEW PK_BASICNEW_SIZE PK_CHAR_FROM_VALUE PK_CHAR_VALUE PK_CLASS PK_CLOSURE_VALUE PK_FLOAT_OP PK_HASH PK_IDENTICAL PK_INT_OP PK_MARKER PK_NONE PK_PERFORM PK_REPLACE PK_STRING_AT PK_STRING_AT_PUT PK_STRING_COMPARE PK_UINT32_AT PK_UINT32_AT_PUT'
 	package: 'VM-Jit'!
 
@@ -20,7 +20,7 @@ declarations
 	^#((compiler JitBaselineCompiler) (stubs JitStubs) (cache CodeCache) (asm JitAssembler) (analysis BytecodeAnalysis) (feedback JitFeedback)
 		(oopSlots 'uint64_t[BL_MAX_OOP_SLOTS]') (oopSlotCount int64_t) (youngSlots 'uint64_t[BL_MAX_YOUNG_SLOTS]') (youngSlotCount int64_t) (youngSlotsOverflow bool)
 		(megaTable 'uint64_t[BL_MEGA_WORDS]') (blockTable 'uint64_t[BL_BLOCK_WORDS]')
-		(primKinds 'uint8_t[1024]') (primOps 'uint8_t[1024]') (primKindsReady bool) (nilScanned bool) (nilInline bool) (nilFound int32_t)
+		(primKinds 'uint8_t[1024]') (primOps 'uint8_t[1024]') (primKindsReady bool) (nilScanned bool) (nilInline bool) (nilFound int32_t) (nilMethods 'oop[4]')
 		(statMisses uint64_t) (statLinks uint64_t) (statPics uint64_t) (statMegas uint64_t) (statBlockMisses uint64_t) (statPrimCalls uint64_t) (statWalks uint64_t))
 !
 initialize
@@ -270,22 +270,53 @@ nilTestOf: sel
 	(n = 6 and: [(libc memcmp: (self bytesOf: sel) with: 'notNil' size: 6) = 0]) ifTrue: [^2].
 	^0
 !
+isQuickNilMethod: m byte: quick
+	<function>
+	| bc |
+	((self isPtr: m) and: [(self rawClass: m) = (memory special: SO_COMPILEDMETHOD)]) ifFalse: [^false].
+	bc := self bytecodesOf: m.
+	^(self isPtr: bc) and: [(memory formatOf: bc) >= F_BYTES and: [(memory byteSize: bc) = 2 and: [((self bytesOf: bc) at: 0) = quick and: [((self bytesOf: bc) at: 1) = 16r79]]]]
+!
 nilTestsInlinable
 	"isNil and notNil may be compiled as comparisons with nil: on the heap, the only methods so named are UndefinedObject's and ProtoObject's quick ones (checked once, again after flushMethodCache; a new definition drops all code)."
 	<function>
+	| undef root selIsNil selNotNil |
 	nilScanned ifFalse: [
 		nilScanned := true.
 		nilInline := true.
 		nilFound := 0.
+		0 to: 3 do: [:i | nilMethods at: i put: 0].
 		gc walkOldSpace: (self functionPointer: #noteNilTest:data:) data: self null.
 		gc walkYoungSpace: (self functionPointer: #noteNilTest:data:) data: self null.
-		nilFound = 15 ifFalse: [nilInline := false]].
+		nilFound = 15
+			ifTrue: [
+				undef := self rawClass: memory nilOop.
+				root := undef.
+				[(self loadRef: root at: BEH_SUPERCLASS) ~= memory nilOop] whileTrue: [root := self loadRef: root at: BEH_SUPERCLASS].
+				selIsNil := self loadRef: (nilMethods at: 0) at: CM_SELECTOR.
+				selNotNil := self loadRef: (nilMethods at: 2) at: CM_SELECTOR.
+				nilMethods at: 0 put: (interpreter lookupMethod: undef selector: selIsNil).
+				nilMethods at: 1 put: (interpreter lookupMethod: root selector: selIsNil).
+				nilMethods at: 2 put: (interpreter lookupMethod: undef selector: selNotNil).
+				nilMethods at: 3 put: (interpreter lookupMethod: root selector: selNotNil).
+				((self isQuickNilMethod: (nilMethods at: 0) byte: 16r71)
+					and: [(self isQuickNilMethod: (nilMethods at: 1) byte: 16r72)
+					and: [(self isQuickNilMethod: (nilMethods at: 2) byte: 16r72)
+					and: [self isQuickNilMethod: (nilMethods at: 3) byte: 16r71]]])
+					ifTrue: [
+						0 to: 3 do: [:i | gc noteMethodAssets: (nilMethods at: i)]]
+					ifFalse: [
+						nilInline := false.
+						0 to: 3 do: [:i | nilMethods at: i put: 0]]]
+			ifFalse: [
+				nilInline := false.
+				0 to: 3 do: [:i | nilMethods at: i put: 0]]].
 	^nilInline
 !
 noteNilTest: m data: d
 	"m, if a method isNil or notNil, keeps nil tests inlinable only if it is UndefinedObject's or ProtoObject's quick one (nilFound: which of the four were seen)."
 	<function>
-	| k cls bc root quick |
+	| k cls root quick idx |
 	(nilInline and: [(self rawClass: m) = (memory special: SO_COMPILEDMETHOD)]) ifFalse: [^self].
 	k := self nilTestOf: (self loadRef: m at: CM_SELECTOR).
 	k = 0 ifTrue: [^self].
@@ -297,11 +328,25 @@ noteNilTest: m data: d
 		^self].
 	"^true (16r71) or ^false (16r72), then returnTop"
 	quick := ((k = 1) = (cls ~= root)) ifTrue: [16r71] ifFalse: [16r72].
-	bc := self loadRef: m at: CM_BYTECODES.
-	((self isPtr: bc) and: [(memory formatOf: bc) >= F_BYTES and: [(memory byteSize: bc) = 2 and: [((self bytesOf: bc) at: 0) = quick and: [((self bytesOf: bc) at: 1) = 16r79]]]]) ifFalse: [
+	(self isQuickNilMethod: m byte: quick) ifFalse: [
 		nilInline := false.
 		^self].
-	nilFound := (nilFound bitOr: 1 << ((k - 1) * 2 + (cls = root ifTrue: [1] ifFalse: [0]))) asInt32
+	idx := ((k - 1) * 2 + (cls = root ifTrue: [1] ifFalse: [0])) asInt32.
+	nilMethods at: idx put: m.
+	nilFound := (nilFound bitOr: 1 << idx) asInt32
+!
+noteNilMethodAssets
+	<function>
+	(nilScanned and: [nilInline]) ifFalse: [^self].
+	0 to: 3 do: [:i |
+		(nilMethods at: i) ~= 0 ifTrue: [gc noteMethodAssets: (nilMethods at: i)]]
+!
+usesNilMethodAsset: o
+	<function>
+	(nilScanned and: [nilInline]) ifFalse: [^false].
+	0 to: 3 do: [:i |
+		((nilMethods at: i) ~= 0 and: [interpreter method: (nilMethods at: i) usesAsset: o]) ifTrue: [^true]].
+	^false
 !
 nilTestsChanged: sel
 	"Method dictionaries changed (sel 0: all of them, scanned again): a definition of isNil or notNil ends their inlining; if code inlined them, it all goes."
@@ -317,6 +362,7 @@ nilTestsChanged: sel
 			(self nilTestOf: sel) = 0 ifTrue: [^self].
 			nilScanned := true.
 			nilInline := false.
+			0 to: 3 do: [:i | nilMethods at: i put: 0].
 			was ifFalse: [^self]].
 	jit dropAllCode
 ! !
@@ -408,7 +454,7 @@ canonicalizeBelow: f
 		g pc: pc.
 		g sp: sp.
 		g ip: (interpreter methodBcs: g method) + pc.
-		g lits: (self slotsOf: (self loadRef: g method at: CM_LITERALS)).
+		g lits: (self slotsOf: (self literalsOf: g method)).
 		g := g - 1]
 ! !
 
@@ -433,7 +479,7 @@ selectorOf: s in: h
 	info := s info.
 	i := (info >> 16) bitAnd: 255.
 	((info >> 24) bitAnd: 3) = 2 ifTrue: [^self loadRef: (memory special: SO_SPECIAL_SELECTORS) at: i].
-	^self loadRef: (self loadRef: h method at: CM_LITERALS) at: i
+	^self loadRef: (self literalsOf: h method) at: i
 !
 miss: f receiver: rcv ret: ret
 	"A send at f's site ret found no target (unlinked, a class check failed, no case of the polymorphic or megamorphic cache): look it up, link the site, answer the target's unchecked entry (1: leave, the interpreter sends). Optimized code's sites link the same way; where baseline code would leave, the runtime sends (OptRuntime>>sendFrom:ret:)."
@@ -442,7 +488,7 @@ miss: f receiver: rcv ret: ret
 	<var: #rcv type: 'oop'>
 	<var: #ret type: 'uint64_t'>
 	<returns: 'uint64_t'>
-	| h s kind sel cls t opt fl |
+	| h s kind sel cls t opt fl r |
 	statMisses := statMisses + 1.
 	h := self cCoerce: f code to: 'JitMethod *'.
 	self setTop: f ret: ret mode: 0.
@@ -451,12 +497,19 @@ miss: f receiver: rcv ret: ret
 	s isNull ifTrue: [self fatal: 'baseline: no send site for %p' with: (self ptr: ret)].
 	opt := h mode = jit optMode.
 	kind := (s info >> 24) bitAnd: 3.
+	r := rcv.
+	(gc forwardersExist and: [memory isForwarder: r]) ifTrue: [
+		"a forwarder (becomeForward:) misses every class check: the send goes to its target (the stub reloads the receiver from its slot)"
+		r := memory follow: r.
+		opt
+			ifTrue: [(f fp + h slots asInt64) at: 0 put: r]
+			ifFalse: [(self calleeFp: f ret: ret) at: -1 put: r]].
 	"an optimized super send: the runtime finds its class (the method it is in may be inlined)"
 	(opt and: [kind = 1]) ifTrue: [^jit optSendFrom: f ret: ret].
 	sel := self selectorOf: s in: h.
 	cls := kind = 1
 		ifTrue: [self loadRef: (self loadRef: h method at: CM_CLASS) at: BEH_SUPERCLASS]
-		ifFalse: [interpreter receiverClass: rcv].
+		ifFalse: [interpreter receiverClass: r].
 	"--jit opt: what the site saw is type feedback"
 	(jit tiering and: [kind ~= 1 and: [opt not]]) ifTrue: [
 		feedback noteSend: h method pc: s pc asInt64 class: cls.
@@ -466,7 +519,8 @@ miss: f receiver: rcv ret: ret
 			feedback noteFlags: h method pc: s pc asInt64 flags: (fl = 0 ifTrue: [feedback overflowed] ifFalse: [fl])]].
 	t := self targetFor: cls selector: sel.
 	t isNull ifTrue: [^opt ifTrue: [jit optSendFrom: f ret: ret] ifFalse: [1]].
-	jit ic ifTrue: [self link: s in: h class: cls selector: sel target: t super: kind = 1].
+	"a forwarder's site keeps its cases: the target's class may be one of them already"
+	(jit ic and: [r = rcv]) ifTrue: [self link: s in: h class: cls selector: sel target: t super: kind = 1].
 	^t uentry
 !
 targetFor: cls selector: sel
@@ -770,19 +824,27 @@ performMiss: f receiver: rcv ret: ret info: info
 	<var: #ret type: 'uint64_t'>
 	<var: #info type: 'uint64_t'>
 	<returns: 'uint64_t'>
-	| n fp sel arr k cls t |
+	| n fp sel arr k cls t r |
 	statMisses := statMisses + 1.
 	n := (info bitAnd: 255) asInt32.
 	self setTop: f ret: ret mode: 0.
 	jit sync: f.
 	fp := self calleeFp: f ret: ret.
+	r := rcv.
+	(self unlikely: gc forwardersExist) ifTrue: [
+		"the receiver, selector and Array are checked here before reaching any C primitive"
+		(memory isForwarder: r) ifTrue: [
+			r := memory follow: r.
+			fp at: -1 put: r].
+		fp at: 0 put: (memory follow: (fp at: 0)).
+		(info bitAnd: 256) ~= 0 ifTrue: [fp at: 1 put: (memory follow: (fp at: 1))]].
 	sel := fp at: 0.
 	k := n - 1.
 	(info bitAnd: 256) ~= 0 ifTrue: [
 		arr := fp at: 1.
 		k := ((self isPtr: arr) and: [(self rawClass: arr) = memory clsArray]) ifTrue: [(self numSlots: arr) asInt32] ifFalse: [-1]].
 	(k < 0 or: [(interpreter selectorArgc: sel) ~= k]) ifTrue: [^0].
-	cls := interpreter receiverClass: rcv.
+	cls := interpreter receiverClass: r.
 	t := self targetFor: cls selector: sel.
 	(t isNull or: [(self isPerform: t) or: [(self cCoerce: fp to: 'uint64_t') >= jit state stackLimitNormal or: [(self married: f lacksRoomAt: fp argc: k)]]]) ifTrue: [
 		^(jit isOptFrame: f) ifTrue: [jit optSendFrom: f ret: ret] ifFalse: [1]].
@@ -958,12 +1020,14 @@ registerSlot: a
 youngRoots: fn
 	"Scavenges (writing enabled): the code's young objects."
 	<function>
+	0 to: 3 do: [:i | (nilMethods at: i) ~= 0 ifTrue: [fn call: nilMethods + i]].
 	youngSlotsOverflow ifTrue: [^self allRoots: fn].
 	0 to: youngSlotCount - 1 do: [:i | fn call: (self cCoerce: (youngSlots at: i) to: 'oop *')]
 !
 allRoots: fn
 	"Full GCs and become (writing enabled): every object in the code; the caches keyed by objects are cleared."
 	<function>
+	0 to: 3 do: [:i | (nilMethods at: i) ~= 0 ifTrue: [fn call: nilMethods + i]].
 	0 to: oopSlotCount - 1 do: [:i | fn call: (self cCoerce: (oopSlots at: i) to: 'oop *')].
 	self clearCaches
 !
@@ -1013,6 +1077,9 @@ flushed
 	oopSlotCount := 0.
 	youngSlotCount := 0.
 	youngSlotsOverflow := false.
+	nilScanned := false.
+	nilInline := false.
+	0 to: 3 do: [:i | nilMethods at: i put: 0].
 	self clearCaches
 ! !
 

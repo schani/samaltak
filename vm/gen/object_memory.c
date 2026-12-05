@@ -8,8 +8,10 @@ oop cls_boxedfloat;
 oop cls_bytearray;
 oop cls_bytestring;
 oop cls_char;
+static oop cls_compiled_method;
 oop cls_context;
 oop cls_message;
+static oop cls_method_dict;
 oop cls_point;
 oop cls_smallfloat;
 oop cls_smallint;
@@ -28,6 +30,7 @@ static uint64_t alloc_old_try(oop cls, int32_t fmt, uint32_t n);
 static uint64_t alloc_slow(oop *cls, uint64_t bytes);
 static oop alloc_words32(oop cls, uint64_t n);
 static uint32_t fnv_hash(oop s);
+static bool is_eager_kind(uint64_t s);
 static bool large_magnitude(oop o, uint64_t *mag, bool *neg);
 static uint32_t next_hash(void);
 static size_t utf8_decode(uint8_t *s, size_t n, size_t *index);
@@ -393,6 +396,51 @@ static uint32_t fnv_hash(oop s)
     return f & 0x3FFFFFFF;
 }
 
+/* ObjectMemory>>forwardsEagerly: */
+bool forwards_eagerly(oop o)
+{
+    oop sp;
+    oop o_2;
+    int64_t i;
+    uint64_t c;
+    uint64_t o_3;
+    uint64_t meta;
+    uint64_t s;
+    if ((o == nil_oop) || ((o == true_oop) || (o == false_oop))) {
+        return true;
+    }
+    sp = specials_oop;
+    if (o == sp) {
+        return true;
+    }
+    o_2 = object_memory_special(SO_PROCESSOR);
+    if (o == *(uint64_t *)(o_2 + 16 + 0)) {
+        return true;
+    }
+    for (i = 0; i <= (int64_t)(uint32_t)*(uint64_t *)sp - 1; i++) {
+        if (*(uint64_t *)(sp + 16 + 8 * i) == o) {
+            return true;
+        }
+    }
+    c = *(uint64_t *)(o + 8);
+    o_3 = *(uint64_t *)(cls_array + 8);
+    meta = *(uint64_t *)(o_3 + 8);
+    if ((c == meta) || (*(uint64_t *)(c + 8) == meta)) {
+        return true;
+    }
+    if ((c == object_memory_special(SO_BYTESYMBOL)) || (c == object_memory_special(SO_WIDESYMBOL))) {
+        return true;
+    }
+    s = c;
+    while (((s & 7) == 0) && (s != nil_oop)) {
+        if (is_eager_kind(s)) {
+            return true;
+        }
+        s = *(uint64_t *)(s + 16 + 0);
+    }
+    return false;
+}
+
 /* ObjectMemory>>indexableSize: */
 size_t indexable_size(oop o)
 {
@@ -502,6 +550,45 @@ uint64_t int64_oop(int64_t v)
     return v < 0 ? large_int_from((uint64_t)(0 - v), true) : large_int_from((uint64_t)v, false);
 }
 
+/* ObjectMemory>>isEagerKind: */
+static bool is_eager_kind(uint64_t s)
+{
+    oop o;
+    oop o_2;
+    uint64_t md;
+    if (s == object_memory_special(SO_COMPILEDMETHOD)) {
+        return true;
+    }
+    if (s == cls_context) {
+        return true;
+    }
+    if (s == cls_block) {
+        return true;
+    }
+    if (s == object_memory_special(SO_ASSOCIATION)) {
+        return true;
+    }
+    if (s == object_memory_special(SO_PROCESS)) {
+        return true;
+    }
+    o = object_memory_special(SO_SEMAPHORE);
+    if (s == *(uint64_t *)(o + 16 + 0)) {
+        return true;
+    }
+    if (s == object_memory_special(SO_MESSAGE)) {
+        return true;
+    }
+    o_2 = object_memory_special(SO_PROCESSOR);
+    if (s == *(uint64_t *)(o_2 + 8)) {
+        return true;
+    }
+    md = *(uint64_t *)(cls_array + 16 + 8);
+    if (((*(uint64_t *)md) & H_FORWARDED) != 0) {
+        md = *(uint64_t *)(md + 8);
+    }
+    return s == *(uint64_t *)(md + 8);
+}
+
 /* ObjectMemory>>isFloat: */
 bool is_float(oop o)
 {
@@ -517,6 +604,86 @@ bool is_kind_of_string(oop o)
     }
     c = *(uint64_t *)(o + 8);
     return (c == cls_bytestring) || ((c == object_memory_special(SO_BYTESYMBOL)) || ((c == object_memory_special(SO_WIDESTRING)) || (c == object_memory_special(SO_WIDESYMBOL))));
+}
+
+/* ObjectMemory>>isMethodOrMD: */
+bool is_method_or_md(oop o)
+{
+    uint64_t c;
+    if (!((o & 7) == 0)) {
+        return false;
+    }
+    c = *(uint64_t *)(o + 8);
+    if ((cls_compiled_method != nil_oop) && (c == cls_compiled_method)) {
+        return true;
+    }
+    if ((cls_method_dict != nil_oop) && (c == cls_method_dict)) {
+        return true;
+    }
+    if (!(((c & 7) == 0) && (c != nil_oop))) {
+        return false;
+    }
+    return is_method_or_md_class(*(uint64_t *)(c + 16 + 0));
+}
+
+/* ObjectMemory>>isMethodOrMDClass: */
+bool is_method_or_md_class(oop c)
+{
+    oop cur;
+    cur = c;
+    while (((cur & 7) == 0) && (cur != nil_oop)) {
+        if (((cls_compiled_method != nil_oop) && (cur == cls_compiled_method)) || ((cls_method_dict != nil_oop) && (cur == cls_method_dict))) {
+            return true;
+        }
+        cur = *(uint64_t *)(cur + 16 + 0);
+    }
+    return false;
+}
+
+/* ObjectMemory>>isMethodOrMDOrRootClass: */
+bool is_method_or_md_or_root_class(uint64_t c)
+{
+    uint64_t sup;
+    if (!(((c & 7) == 0) && (c != nil_oop))) {
+        return true;
+    }
+    sup = *(uint64_t *)(c + 16 + 0);
+    if (sup == nil_oop) {
+        return true;
+    }
+    if ((cls_compiled_method != nil_oop) && (c == *(uint64_t *)(cls_compiled_method + 16 + 0))) {
+        return true;
+    }
+    if ((cls_method_dict != nil_oop) && (c == *(uint64_t *)(cls_method_dict + 16 + 0))) {
+        return true;
+    }
+    return is_method_or_md_class(c);
+}
+
+/* ObjectMemory>>isPermanentlyEager: */
+bool is_permanently_eager(oop o)
+{
+    uint64_t r;
+    uint64_t m;
+    if (!((o & 7) == 0)) {
+        return true;
+    }
+    if ((o == nil_oop) || ((o == true_oop) || (o == false_oop))) {
+        return true;
+    }
+    r = *(uint64_t *)(o + 8);
+    if (!((r & 7) == 0)) {
+        return false;
+    }
+    m = *(uint64_t *)(r + 8);
+    if (!((m & 7) == 0)) {
+        return false;
+    }
+    r = *(uint64_t *)(m + 8);
+    if (!((r & 7) == 0)) {
+        return false;
+    }
+    return m == *(uint64_t *)(r + 8);
 }
 
 /* ObjectMemory>>largeIntFrom:negative: */
@@ -619,6 +786,7 @@ void push_root(oop *p)
 void refresh_specials(void)
 {
     oop *s;
+    uint64_t md;
     s = (oop *)(specials_oop + 16);
     nil_oop = s[SO_NIL];
     false_oop = s[SO_FALSE];
@@ -634,6 +802,14 @@ void refresh_specials(void)
     cls_bytestring = s[SO_BYTESTRING];
     cls_bytearray = s[SO_BYTEARRAY];
     cls_message = s[SO_MESSAGE];
+    cls_compiled_method = object_memory_special(SO_COMPILEDMETHOD);
+    cls_method_dict = nil_oop;
+    if (((cls_array & 7) == 0) && ((cls_array != nil_oop) && ((uint32_t)*(uint64_t *)cls_array > BEH_METHODDICT))) {
+        md = *(uint64_t *)(cls_array + 16 + 8);
+        if (((md & 7) == 0) && (md != nil_oop)) {
+            cls_method_dict = *(uint64_t *)(md + 8);
+        }
+    }
 }
 
 /* ObjectMemory>>resetAllocLimit */

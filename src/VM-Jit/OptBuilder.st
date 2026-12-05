@@ -21,7 +21,7 @@ declarations
 initialize
 	OPT_MAX_INC := 16384.
 	OPT_MAX_ANA := 256.
-	OPT_MAX_DEPS := 256.
+	OPT_MAX_DEPS := 512.
 	OPT_MAX_PRIM := 1024.
 	OPT_MAX_NOINLINE := 8.
 	OPT_MAX_VARS := 65536.
@@ -180,7 +180,7 @@ guardReceiverClass: a
 	"A variant of a loop's unit whose method the frame's receiver inherits (OptRuntime>>signatureOf:method:: the variant is that class's): the receiver is of that class, guarded once at the entry, so the sends to self are bound."
 	| cls |
 	(obFrame isNull or: [obForeign not]) ifTrue: [^self].
-	cls := interpreter receiverClass: (obFrame fp at: -1).
+	cls := interpreter receiverClass: (memory follow: (obFrame fp at: -1)).
 	cls = (self loadRef: obRootMethod at: CM_CLASS) ifTrue: [^self].
 	(ir act: a) receiver: (self guard: (ir act: a) receiver class: cls state: ir osrState)
 !
@@ -193,7 +193,8 @@ frameClassOf: v
 	nd := ir node: n.
 	(nd op asInt32 = O_PARAM and: [nd tkind asInt32 = T_ANY and: [nd aux >= 0 and: [nd aux < (obValidSlots min: 64)]]]) ifFalse: [^0 asUInt64].
 	o := obFrame fp at: nd aux.
-	(self isPtr: o) ifFalse: [^0 asUInt64].
+	"a forwarder (becomeForward:) has no class to guard for"
+	((self isPtr: o) and: [(memory isForwarder: o) not]) ifFalse: [^0 asUInt64].
 	cls := self rawClass: o.
 	(cls = memory clsBlock or: [cls = memory clsContext]) ifTrue: [^0 asUInt64].
 	((feedback flagsAt: obRootMethod pc: obOsrPc) bitAnd: feedback deoptHoisted) ~= 0 ifTrue: [^0 asUInt64].
@@ -326,8 +327,8 @@ inlinableClosure: c
 	((self isPtr: ctx) and: [(self rawClass: ctx) = memory clsContext]) ifFalse: [^false].
 	m := self loadRef: ctx at: CTX_METHOD.
 	((self isPtr: m) and: [(self formatOf: m) = F_FIXED and: [(self numSlots: m) > CM_PRIMITIVE]]) ifFalse: [^false].
-	((self isPtr: (self loadRef: m at: CM_BYTECODES)) and: [(self formatOf: (self loadRef: m at: CM_BYTECODES)) >= F_BYTES]) ifFalse: [^false].
-	((self isPtr: (self loadRef: m at: CM_LITERALS)) and: [(self formatOf: (self loadRef: m at: CM_LITERALS)) <= F_WEAK]) ifFalse: [^false].
+	((self isPtr: (self bytecodesOf: m)) and: [(self formatOf: (self bytecodesOf: m)) >= F_BYTES]) ifFalse: [^false].
+	((self isPtr: (self literalsOf: m)) and: [(self formatOf: (self literalsOf: m)) <= F_WEAK]) ifFalse: [^false].
 	((self isInt: (self loadRef: c at: BC_STARTPC)) and: [self isInt: (self loadRef: c at: BC_NUMARGS)]) ifFalse: [^false].
 	sp := (self intVal: (self loadRef: c at: BC_STARTPC)) asInt32.
 	n := self intVal: (self loadRef: c at: BC_NUMARGS).
@@ -356,7 +357,7 @@ knownObject: v
 	n := self liveValueOf: v.
 	nd := ir node: n.
 	"the slots closureSignatureOf: covers"
-	(nd op asInt32 = O_PARAM and: [nd aux >= 0 and: [nd aux < (obValidSlots min: 64)]]) ifTrue: [^obFrame fp at: nd aux].
+	(nd op asInt32 = O_PARAM and: [nd aux >= 0 and: [nd aux < (obValidSlots min: 64)]]) ifTrue: [^memory follow: (obFrame fp at: nd aux)].
 	(nd op asInt32 = O_GUARDCLASS or: [nd op asInt32 = O_GUARDCLOSURE or: [nd op asInt32 = O_CAST]]) ifTrue: [^self knownObject: nd a].
 	nd op asInt32 = O_OUTERLOAD ifTrue: [
 		c := self knownObject: nd a.
@@ -381,9 +382,9 @@ knownOuterTemp: i levels: lv of: c
 	(self isInt: s) ifTrue: [
 		g := interpreter frames + (self intVal: s).
 		i >= g sp ifTrue: [^0].
-		^g fp at: i].
+		^memory follow: (g fp at: i)].
 	CTX_FIXED + i < (self numSlots: ctx) ifFalse: [^0].
-	^self loadRef: ctx at: CTX_FIXED + i
+	^memory follow: (self loadRef: ctx at: CTX_FIXED + i)
 !
 inlineForeignClosure: x pc: pc act: a rcvSlot: r argc: argc
 	"If x is, as the frame shows it, a closure another frame made (foreignClosureOf:numArgs:pc:act:), evaluate it here and answer true: guarded (class, startpc, its outerContext's method; else deoptimize), its body inlined as an activation without its outer one: outer temps through x (O_OUTERLOAD, O_OUTERSTORE), self its outerContext's receiver; ^ or anything else this compilation cannot do in it makes the next build call it."
@@ -403,7 +404,7 @@ inlineForeignClosure: x pc: pc act: a rcvSlot: r argc: argc
 	obForeignM at: obForeignDepth put: m.
 	obForeignS at: obForeignDepth put: sp.
 	obForeignDepth := obForeignDepth + 1.
-	self inlineBody: g info: d method: m ana: (self analysisOf: m) outer: -2 home: -1 receiver: (self loadField: CTX_RECEIVER of: outer) pc: pc act: a rcvSlot: r argc: argc.
+	self inlineBody: g info: d method: m ana: (self analysisOf: m) outer: -2 home: -1 receiver: (self loadFollowed: CTX_RECEIVER of: outer) pc: pc act: a rcvSlot: r argc: argc.
 	obForeignDepth := obForeignDepth - 1.
 	^true
 !
@@ -536,6 +537,9 @@ analysisOf: m
 	| n base f t k |
 	0 to: obAnaCount - 1 do: [:i | (obAnaMethods at: i) = m ifTrue: [^obAnaBases at: i]].
 	obAnaCount >= OPT_MAX_ANA ifTrue: [^-1].
+	(self unlikely: gc forwardersExist) ifTrue: [interpreter healColdMethod: m].
+	gc noteMethodAssets: m.
+	(self noteDependency: m) ifFalse: [^-1].
 	(analysis analyze: m) ifFalse: [^-1].
 	n := analysis size.
 	obAnaTop + n > OPT_ANA_MAX ifTrue: [^-1].
@@ -796,10 +800,12 @@ param: i
 	(ir node: n) aux: i.
 	^n
 !
-constant: v
-	"A constant oop (in the entry block, so that it dominates every use): one node per value (up to 256 values a unit), so that the values merged of equal constants are that constant (a branch on it folds where it is built)."
+constant: w
+	"A constant oop (in the entry block, so that it dominates every use): one node per value (up to 256 values a unit), so that the values merged of equal constants are that constant (a branch on it folds where it is built). A forwarder (becomeForward:) is its target."
 	<function>
-	| n nd i k |
+	| n nd i k v |
+	v := memory follow: w.
+	self noteConstant: v.
 	i := ((v * 2654435761) >> 8 bitAnd: 255) asInt32.
 	k := 0.
 	[k < 256 and: [(obConstNodes at: i) >= 0 and: [(obConstVals at: i) ~= v]]] whileTrue: [
@@ -955,7 +961,7 @@ checkInterruptAct: a pc: pc depth: d kind: k
 emit: pc act: a
 	"Build the instruction at a's pc; answer the next pc."
 	<function>
-	| op d next v |
+	| op d next v idx |
 	ir origin: a pc: pc.
 	op := self byteAt: pc act: a.
 	d := self depthAt: pc act: a.
@@ -1021,7 +1027,11 @@ emit: pc act: a
 		self write: (self var: a slot: (self byteAt: pc + 1 act: a)) value: (self read: (self var: a slot: d - 1)).
 		^next].
 	op = 16r85 ifTrue: [
-		self storeField: (self byteAt: pc + 1 act: a) of: (ir act: a) receiver value: (self read: (self var: a slot: d - 1))
+		idx := self byteAt: pc + 1 act: a.
+		(idx >= 1 and: [idx <= 3 and: [memory isMethodOrMDOrRootClass: (self loadRef: (ir act: a) method at: CM_CLASS)]]) ifTrue: [
+			self bail.
+			^next].
+		self storeField: idx of: (ir act: a) receiver value: (self read: (self var: a slot: d - 1))
 			checked: (self stateAct: a pc: pc depth: d).
 		^next].
 	(op = 16r86 or: [op = 16r89]) ifTrue: [
@@ -1265,6 +1275,13 @@ loadField: i of: o
 	(ir node: n) aux: i.
 	^n
 !
+loadFollowed: i of: o
+	"loadField:of: of a field that may hold a forwarder (becomeForward:): its target."
+	| n |
+	n := self loadField: i of: o.
+	(ir node: n) flags: ((ir node: n) flags bitOr: NF_FOLLOW).
+	^n
+!
 storeField: i of: o value: v checked: s
 	"Store v into o's field i; s >= 0: the state if o is immutable (the interpreter sends attemptToAssign:withIndex:)."
 	| n st r |
@@ -1441,7 +1458,7 @@ guessedClassOf: x
 	n := self liveValueOf: x.
 	(ir node: n) op asInt32 = O_OUTERLOAD ifTrue: [
 		o := self knownObject: n.
-		(o ~= 0 and: [(self isPtr: o) and: [(self rawClass: o) ~= memory clsBlock and: [(self rawClass: o) ~= memory clsContext]]]) ifTrue: [^self rawClass: o]].
+		(o ~= 0 and: [(self isPtr: o) and: [(memory isForwarder: o) not and: [(self rawClass: o) ~= memory clsBlock and: [(self rawClass: o) ~= memory clsContext]]]]) ifTrue: [^self rawClass: o]].
 	ir nodeCount - 1 to: (ir nodeCount - 512 max: 0) by: -1 do: [:i |
 		nd := ir node: i.
 		(nd op asInt32 = O_GUARDCLASS and: [nd block >= 0 and: [nd a = n or: [nd a = x]]]) ifTrue: [^nd aux asUInt64]].
@@ -1709,11 +1726,12 @@ inlineSend: sel argc: argc kind: kind special: k pc: pc act: a rcvSlot: r
 	merge := ir newBlock.
 	(ir block: merge) act: a.
 	andInts ifTrue: [n := n + 1].
-	"between classes of objects (no immediates): the class loaded once, compared with each (value numbering shares the load with other switches on the value)"
+	"between classes of objects (no immediates): the class loaded once, compared with each (value numbering shares the load with other switches on the value); not followed (aux 1): a forwarder matches no case, as at a class guard, since the cases use rcv itself"
 	rcvClass := -1.
 	(andInts not and: [n > 1 and: [(self anyImmediate: site count: n) not]]) ifTrue: [
 		rcvClass := self add: O_CLASSOF rep: R_OOP.
-		(ir node: rcvClass) a: rcv].
+		(ir node: rcvClass) a: rcv.
+		(ir node: rcvClass) aux: 1].
 	0 to: n - 1 do: [:i |
 		cls := (andInts and: [i = (n - 1)]) ifTrue: [memory clsSmallint] ifFalse: [site classes at: i].
 		rcvClass >= 0
@@ -1769,7 +1787,8 @@ send: sel to: rcv class: cls argc: argc kind: kind pc: pc act: a rcvSlot: r
 !
 sendResolved: m selector: sel to: rcv class: cls argc: argc kind: kind pc: pc act: a rcvSlot: r
 	| p |
-	self noteDependency: sel.
+	"a dependency that cannot be recorded: no code"
+	(self noteDependency: sel) ifFalse: [self bail].
 	self write: (self var: a slot: r) value: rcv.
 	(kind = 0 and: [(p := self performedAt: r + 1 act: a argc: argc - 1 class: cls method: m) ~= 0]) ifTrue: [
 		^self sendPerformed: p to: rcv class: cls argc: argc - 1 pc: pc act: a rcvSlot: r].
@@ -2157,7 +2176,9 @@ canInline: m act: a
 	pc := 0.
 	[pc < size] whileTrue: [
 		op := bcs at: pc.
-		(op = 16r76 or: [op = 16r88 or: [(op = 16r81 and: [(bcs at: pc + 1) <= CTX_STACKP]) or: [((runtime flag: runtime blocksFlag) not and: [op = 16r7C or: [op = 16r8F or: [op >= 16r8A and: [op <= 16r8C]]]])]]]) ifTrue: [^false].
+		(op = 16r76 or: [op = 16r88 or: [(op = 16r81 and: [(bcs at: pc + 1) <= CTX_STACKP]) or: [
+			(op = 16r85 and: [(bcs at: pc + 1) >= 1 and: [(bcs at: pc + 1) <= 3 and: [memory isMethodOrMDOrRootClass: (self loadRef: m at: CM_CLASS)]]]) or: [
+			((runtime flag: runtime blocksFlag) not and: [op = 16r7C or: [op = 16r8F or: [op >= 16r8A and: [op <= 16r8C]]]])]]]]) ifTrue: [^false].
 		pc := pc + (analysis lengthOf: op)].
 	^true
 !
@@ -2255,7 +2276,7 @@ global: assoc pc: pc act: a depth: d
 	"The value of the literal variable assoc pushed at a's pc: a class it holds now is a constant, guarded (it changed: deoptimize to the push, where it is loaded from then on), else loaded."
 	| v c n |
 	v := self loadField: ASSOC_VALUE of: (self constant: assoc).
-	c := self loadRef: assoc at: ASSOC_VALUE.
+	c := memory follow: (self loadRef: assoc at: ASSOC_VALUE).
 	((self isBehavior: c) and: [((feedback flagsAt: (ir act: a) method pc: pc) bitAnd: feedback deoptOther) = 0]) ifFalse: [^v].
 	n := self add: O_GUARDEQ rep: R_NONE.
 	(ir node: n) a: v.
@@ -2267,9 +2288,14 @@ global: assoc pc: pc act: a depth: d
 isBehavior: o
 	"o is a class or a metaclass: its class's class is Metaclass (Metaclass class's class is Metaclass)."
 	| m |
-	(self isPtr: o) ifFalse: [^false].
+	((self isPtr: o) and: [(memory isForwarder: o) not]) ifFalse: [^false].
 	m := self rawClass: (self rawClass: o).
 	^m = (self rawClass: (self rawClass: m))
+!
+noteConstant: v
+	"The code may fold v's class or fields: becomeForward: of v must invalidate it, so v goes into its pool (as a dependency) even if no instruction keeps it; code that cannot record it is not made."
+	((self isPtr: v) and: [(memory isPermanentlyEager: v) not]) ifFalse: [^self].
+	(self noteDependency: v) ifFalse: [self bail]
 !
 noteDependency: sel
 	"The code depends on what sel finds (inlined or speculated): a method change for sel invalidates it."

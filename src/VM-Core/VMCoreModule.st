@@ -89,6 +89,38 @@ rawClass: o
 rawClass: o put: c
 	self uint64At: o + 8 put: c
 !
+literalsOf: m
+	"Method m's literals, followed: becomeForward: may have forwarded the Array, whose old body the collector no longer updates (the bytecodes need not be followed: their old body keeps its bytes)."
+	| l |
+	l := self loadRef: m at: CM_LITERALS.
+	(self unlikely: gc forwardersExist) ifTrue: [l := memory follow: l].
+	^l
+!
+bytecodesOf: m
+	"Method m's bytecodes, followed (as literalsOf:): a forwarder's body keeps its bytes, but not its size."
+	| b |
+	b := self loadRef: m at: CM_BYTECODES.
+	(self unlikely: gc forwardersExist) ifTrue: [b := memory follow: b].
+	^b
+!
+element: o at: i
+	"Field i of an object o code got from a primitive's arguments (an Array, a Point...): followed if a forwarder (becomeForward:); primitive entry follows only the receiver and direct arguments."
+	| v |
+	v := self loadRef: o at: i.
+	(self unlikely: gc forwardersExist) ifTrue: [v := memory follow: v].
+	^v
+!
+isForwarder: o
+	"o was forwarded by becomeForward: (its class word is target | FWD_TAG; real classes are 8-byte aligned)."
+	^(self isPtr: o) and: [((self rawClass: o) bitAnd: FWD_TAG) ~= 0]
+!
+follow: o
+	"The object o forwards to, o if it is not a forwarder."
+	| p |
+	p := o.
+	[self isForwarder: p] whileTrue: [p := (self rawClass: p) bitClear: FWD_TAG].
+	^p
+!
 objBytes: o
 	^16 + (8 * (self numSlots: o) asUInt64)
 !

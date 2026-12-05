@@ -8,6 +8,8 @@ static oop instances_result;
 
 static void convert_case(bool upper);
 static void count_instance(uint64_t o, void *d);
+static void object_primitives_hash(oop from, oop to);
+static bool is_method_asset(oop o);
 
 /* ObjectPrimitives>>convertCase: */
 static void convert_case(bool upper)
@@ -63,6 +65,55 @@ static void count_instance(uint64_t o, void *d)
         }
         instances_count = instances_count + 1;
     }
+}
+
+/* ObjectPrimitives>>hash:into: */
+static void object_primitives_hash(oop from, oop to)
+{
+    uint64_t c;
+    uint64_t h;
+    uint64_t h_2;
+    c = *(uint64_t *)(to + 8);
+    if ((c == object_memory_special(SO_BYTESYMBOL)) || (c == object_memory_special(SO_WIDESYMBOL))) {
+        return;
+    }
+    h = (*(uint64_t *)from) & 576460614864470016ULL;
+    if (h == 0) {
+        return;
+    }
+    if (c == object_memory_special(SO_COMPILEDMETHOD)) {
+        become_method(to);
+    }
+    h_2 = ((*(uint64_t *)to) & 17870283458845081599ULL) | h;
+    *(uint64_t *)to = h_2;
+}
+
+/* ObjectPrimitives>>isMethodAsset: */
+static bool is_method_asset(oop o)
+{
+    int32_t f;
+    bool r_maybe_method_asset;
+    oop x;
+    oop h1;
+    oop h2;
+    f = (int32_t)(((*(uint64_t *)o) >> H_FMT_SHIFT) & H_FMT_MASK);
+    if (!((f == F_VAR) || (f >= F_BYTES))) {
+        return false;
+    }
+    if (!({
+    if (!((o & 7) == 0)) {
+        r_maybe_method_asset = false;
+        goto exit_maybe_method_asset;
+    }
+    x = o >> 3;
+    h1 = ((x * 2654435761ULL) >> 17) & 32767;
+    h2 = ((x * 2246822519ULL) >> 17) & 32767;
+    r_maybe_method_asset = ((asset_bloom[h1 >> 6] & (1LL << (h1 & 63))) != 0) && ((asset_bloom[h2 >> 6] & (1LL << (h2 & 63))) != 0);
+exit_maybe_method_asset:;
+    r_maybe_method_asset; })) {
+        return false;
+    }
+    return interpreter_uses_method_asset(o) || jit_runtime_uses_method_asset(o);
 }
 
 /* ObjectPrimitives>>primAllInstances */
@@ -336,20 +387,104 @@ void prim_basic_size(void)
 void prim_become_forward(void)
 {
     oop o;
+    oop r_follow;
+    oop p;
+    oop from;
     oop o_2;
+    oop r_follow_2;
+    oop p_2;
+    oop to;
+    oop o_3;
+    oop r_follow_3;
+    oop p_3;
+    oop o_4;
+    oop r_follow_4;
+    oop p_4;
+    int32_t f;
+    bool r_maybe_method_asset;
+    oop x;
+    oop h1;
+    oop h2;
+    bool maybe;
+    bool md_asset;
+    bool cache_asset;
+    bool held;
     oop v;
     o = prim_base[0];
-    if (!(((o & 7) == 0) && ({
+    from = ({
+    p = o;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
     o_2 = prim_nargs > 0 ? prim_base[1] : nil_oop;
-    ((o_2 & 7) == 0) && (prim_base[0] != nil_oop); }))) {
+    to = ({
+    p_2 = o_2;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)(p_2 + 8)) & FWD_TAG) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_2;
+    r_follow_2; });
+    if (!(((from & 7) == 0) && (((to & 7) == 0) && (from != nil_oop)))) {
         prim_status = PS_FAIL;
         prim_error_code = -1;
         return;
     }
-    flush_if_married(prim_base[0]);
-    full_gc();
-    become_forward(prim_base[0], prim_nargs > 0 ? prim_base[1] : nil_oop);
-    v = prim_base[0];
+    if (from == to) {
+        prim_result = to;
+        prim_status = PS_OK;
+        return;
+    }
+    object_primitives_hash(from, to);
+    if (forwards_eagerly(from) || (forwards_eagerly(to) || is_method_asset(from))) {
+        flush_if_married(from);
+        full_gc();
+        o_3 = prim_base[0];
+        o_4 = prim_nargs > 0 ? prim_base[1] : nil_oop;
+        become_forward(({
+    p_3 = o_3;
+    while (((p_3 & 7) == 0) && (((*(uint64_t *)(p_3 + 8)) & FWD_TAG) != 0)) {
+        p_3 = (*(uint64_t *)(p_3 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_3 = p_3;
+    r_follow_3; }), ({
+    p_4 = o_4;
+    while (((p_4 & 7) == 0) && (((*(uint64_t *)(p_4 + 8)) & FWD_TAG) != 0)) {
+        p_4 = (*(uint64_t *)(p_4 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_4 = p_4;
+    r_follow_4; }));
+    } else {
+        f = (int32_t)(((*(uint64_t *)from) >> H_FMT_SHIFT) & H_FMT_MASK);
+        maybe = ((f == F_VAR) || (f >= F_BYTES)) && ({
+    if (!((from & 7) == 0)) {
+        r_maybe_method_asset = false;
+        goto exit_maybe_method_asset;
+    }
+    x = from >> 3;
+    h1 = ((x * 2654435761ULL) >> 17) & 32767;
+    h2 = ((x * 2246822519ULL) >> 17) & 32767;
+    r_maybe_method_asset = ((asset_bloom[h1 >> 6] & (1LL << (h1 & 63))) != 0) && ((asset_bloom[h2 >> 6] & (1LL << (h2 & 63))) != 0);
+exit_maybe_method_asset:;
+    r_maybe_method_asset; });
+        md_asset = (f == F_VAR) && ((maybe || md_overflow) && uses_method_dict_asset(from));
+        cache_asset = (!md_asset) && (maybe && cache_uses_asset(from));
+        held = opt_frames_hold(from);
+        forward(from, to);
+        if (md_asset) {
+            flush_method_cache();
+            clear_looked_up_m_ds();
+            methods_changed();
+            opt_methods_changed(nil_oop);
+        } else if (cache_asset) {
+            flush_method_cache();
+        }
+        if (held) {
+            materialize_all();
+        }
+    }
+    v = prim_nargs > 0 ? prim_base[1] : nil_oop;
     prim_result = v;
     prim_status = PS_OK;
 }
@@ -1047,8 +1182,21 @@ void prim_change_class_to(void)
 /* ObjectPrimitives>>primClass */
 void prim_class(void)
 {
+    oop o;
+    oop r_follow;
+    oop p;
     oop v;
-    v = class_of(prim_nargs > 0 ? prim_base[1] : prim_base[0]);
+    o = prim_nargs > 0 ? prim_base[1] : prim_base[0];
+    if (young_forwarders + old_forwarders != 0) {
+        o = ({
+    p = o;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    v = class_of(o);
     prim_result = v;
     prim_status = PS_OK;
 }
@@ -1056,9 +1204,30 @@ void prim_class(void)
 /* ObjectPrimitives>>primIdentical */
 void prim_identical(void)
 {
+    oop o;
+    oop r_follow;
+    oop p;
+    oop o_2;
+    oop r_follow_2;
+    oop p_2;
     bool a_boolean;
     oop v;
-    a_boolean = prim_base[0] == (prim_nargs > 0 ? prim_base[1] : nil_oop);
+    a_boolean = (prim_base[0] == (prim_nargs > 0 ? prim_base[1] : nil_oop)) || ((young_forwarders + old_forwarders != 0) && ({
+    o = prim_base[0];
+    o_2 = prim_nargs > 0 ? prim_base[1] : nil_oop;
+    ({
+    p = o;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; }) == ({
+    p_2 = o_2;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)(p_2 + 8)) & FWD_TAG) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_2;
+    r_follow_2; }); }));
     v = a_boolean ? true_oop : false_oop;
     prim_result = v;
     prim_status = PS_OK;
@@ -1203,6 +1372,9 @@ exit_index_of:;
     *(uint64_t *)(r + 16 + 8 * k) = v;
     if (((v & 7) == 0) && (((uint64_t)(v - young_lo) < young_hi - young_lo) && ((!((uint64_t)(r - young_lo) < young_hi - young_lo)) && (((*(uint64_t *)r) & H_REMEMBERED) == 0)))) {
         remember(r);
+    }
+    if ((k >= 1) && ((k <= 3) && __builtin_expect(is_method_or_md(r), 0))) {
+        note_asset(v);
     }
     prim_result = v;
     prim_status = PS_OK;

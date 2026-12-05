@@ -21,6 +21,7 @@ void prim_flush_method_cache(void)
 {
     oop v;
     flush_method_cache();
+    clear_looked_up_m_ds();
     methods_changed();
     opt_methods_changed(nil_oop);
     v = prim_base[0];

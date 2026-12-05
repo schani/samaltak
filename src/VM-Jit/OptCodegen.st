@@ -1,6 +1,6 @@
 OptModule subclass: #OptCodegen
 	instanceVariableNames: 'cgHeldSlot cgHeldReg cgHeldCount cgScanPc cgBinds ir passes regalloc cgCodeStart cgBcSize cgValidSlots cgEntryPc cgSlotTop cgRawBase cgMaxOut cgNeed cgExitPlainLabel cgExitSyncLabel cgDeoptLabel cgReturnLabel cgHeaderLabel cgChecksLabel cgBodyLabel cgInterruptLabel cgBarrierLabel cgDeoptReturnLabel cgStackFullLabel cgOuts cgOutCount cgPoolOops cgPoolLabels cgPoolCount cgMetaWords cgMetaCount cgSpOffsets cgSpCount cgMoveSrc cgMoveDst cgMoveLoc cgMoveCount cgRootAct cgLastPc cgLastAct builder cgDeps cgDepCount cgSunk cgSunkCount cgChainActs cgChainCount cgDoubles cgSiteBl cgSiteLit cgSiteInfo cgSiteIndex cgSiteSel cgSiteCount cgRetOff cgRetIndex cgRetArgc cgRetCount cgOrder cgPlaced ffi'
-	classVariableNames: 'CG_MAX_META CG_MAX_MOVES CG_MAX_OUT CG_MAX_POOL CG_MAX_RETS CG_MAX_HELD CG_MAX_SITES CG_MAX_SP OUT_ARRAY OUT_BARRIER OUT_BOTTOM OUT_BOUND_FILL OUT_BOX OUT_DEOPT OUT_INTERRUPT OUT_LAZY OUT_NOTMADE OUT_RESUME OUT_SENT OUT_SITE OUT_STACK OUT_UNBOX OUT_WIDOW'
+	classVariableNames: 'CG_MAX_META CG_MAX_MOVES CG_MAX_OUT CG_MAX_POOL CG_MAX_RETS CG_MAX_HELD CG_MAX_SITES CG_MAX_SP OUT_ARRAY OUT_BARRIER OUT_BOTTOM OUT_BOUND_FILL OUT_BOX OUT_DEOPT OUT_INTERRUPT OUT_LAZY OUT_NOTMADE OUT_RESUME OUT_SENT OUT_SITE OUT_STACK OUT_UNBOX OUT_WIDOW OUT_FOLLOW'
 	package: 'VM-Jit'!
 
 OptCodegen comment: 'Emits arm64 code for the allocated IR (OptRegalloc) in block order, then the out-of-line paths (guard failures, interrupt checks, brace Arrays the runtime makes, store barriers, deoptimization after a call, resumption after a call, the stack check), then the oop pool the code loads constants from (pc-relative; GC roots) and the inline caches'' literals. Records for every safepoint and guard the deoptimization metadata (OptRuntime decodes it): kind, continuation, the send, and for each activation its method, closure, receiver, pc and where each slot''s value is (LOC_*).
@@ -19,7 +19,7 @@ declarations
 		(cgPoolOops 'oop[CG_MAX_POOL]') (cgPoolLabels 'int32_t[CG_MAX_POOL]') (cgPoolCount int32_t)
 		(cgMetaWords 'int32_t[CG_MAX_META]') (cgMetaCount int32_t) (cgSpOffsets 'int32_t[CG_MAX_SP]') (cgSpCount int32_t)
 		(cgMoveSrc 'int32_t[CG_MAX_MOVES]') (cgMoveDst 'int32_t[CG_MAX_MOVES]') (cgMoveLoc 'int32_t[CG_MAX_MOVES]') (cgMoveCount int32_t) (cgRootAct int32_t) (cgLastPc int32_t) (cgLastAct int32_t) (cgHeldSlot 'int32_t[CG_MAX_HELD]') (cgHeldReg 'int32_t[CG_MAX_HELD]') (cgHeldCount int32_t) (cgScanPc uint64_t) (cgBinds int32_t)
-		(builder OptBuilder) (cgDeps 'int32_t[256]') (cgDepCount int32_t)
+		(builder OptBuilder) (cgDeps 'int32_t[512]') (cgDepCount int32_t)
 		(cgSunk 'int32_t[64]') (cgSunkCount int32_t) (cgDoubles bool) (cgChainActs 'int32_t[512]') (cgChainCount int32_t)
 		(cgSiteBl 'uint32_t[CG_MAX_SITES]') (cgSiteLit 'int32_t[CG_MAX_SITES]') (cgSiteInfo 'uint32_t[CG_MAX_SITES]') (cgSiteIndex 'int32_t[CG_MAX_SITES]') (cgSiteSel 'int32_t[CG_MAX_SITES]') (cgSiteCount int32_t)
 		(cgRetOff 'uint32_t[CG_MAX_RETS]') (cgRetIndex 'int32_t[CG_MAX_RETS]') (cgRetArgc 'int32_t[CG_MAX_RETS]') (cgRetCount int32_t)
@@ -48,7 +48,8 @@ initialize
 	OUT_ARRAY := 12.
 	OUT_BOUND_FILL := 13.
 	OUT_UNBOX := 14.
-	OUT_BOX := 15
+	OUT_BOX := 15.
+	OUT_FOLLOW := 16
 ! !
 
 !OptCodegen methodsFor: 'accessing'!
@@ -185,7 +186,7 @@ generate: m act: a
 		self emitBlock: b next: (self nextWithCode: i + 1)].
 	asm failed ifTrue: [^false].
 	(self emitOuts) ifFalse: [^false].
-	cgDepCount := (builder depCount min: 256) asInt32.
+	cgDepCount := (builder depCount min: 512) asInt32.
 	0 to: cgDepCount - 1 do: [:i | cgDeps at: i put: (self poolIndexOf: (builder depAt: i))].
 	asm bind: cgExitPlainLabel.
 	asm comment: 'leave to the interpreter (the runtime made the frames canonical)'.
@@ -218,7 +219,7 @@ maxOutgoing
 !
 emitBaselineEntry
 	"The entry of a call made as baseline code makes it (x0 the receiver, a block's unit: the closure; x20 our fp, the arguments in place; x30 back to the caller): a method's unchecked entry branches here once this code is installed (JitBaselineRuntime>>redirect:to:), the block stub enters a block's unit here. The frame as baseline code builds it (code, closure, ctx, fp, a zero pc and sp: the runtime derives the rest), temps and home slots nil; no room on the stack: baseline's entry slow path (the runtime retries, leaves or sends)."
-	| ac n fb entry slow far |
+	| ac n fb entry slow far fl |
 	ac := ir act: cgRootAct.
 	n := ac numArgs.
 	fb := self frameBytes asInt64.
@@ -243,10 +244,14 @@ emitBaselineEntry
 		ifTrue: [asm stp: X23 with: X23 base: X19 offset: self closureOffset]
 		ifFalse: [
 			asm stp: X0 with: X23 base: X19 offset: self closureOffset.
-			asm comment: 'the receiver: the outer context''s'.
+			asm comment: 'the receiver: the outer context''s (followed if a forwarder)'.
 			asm ldr: X16 base: X0 offset: (self fieldOffset: BC_OUTER).
-			asm ldr: X16 base: X16 offset: (self fieldOffset: CTX_RECEIVER).
-			asm stur: X16 base: X20 offset: -8].
+			asm ldr: X17 base: X16 offset: (self fieldOffset: CTX_RECEIVER).
+			fl := asm newLabel.
+			self emitForwardersTestTo: (self out: OUT_FOLLOW node: -1 index: (X17 bitOr: 255 << 8)).
+			(cgOuts + (cgOutCount - 1)) resume: fl.
+			asm bind: fl.
+			asm stur: X17 base: X20 offset: -8].
 	asm stp: X20 with: XZR base: X19 offset: self fpOffset.
 	asm comment: 'temps nil'.
 	self emitNilFrom: n to: (far ifTrue: [cgValidSlots] ifFalse: [cgRawBase]).
@@ -645,7 +650,7 @@ headerFlagsOffset
 !OptCodegen methodsFor: 'nodes'!
 emitNode: n block: b next: nextBlock
 	<function>
-	| nd op x y r s |
+	| nd op x y r s l |
 	nd := ir node: n.
 	op := nd op asInt32.
 	op = O_PHI ifTrue: [^self].
@@ -680,6 +685,11 @@ emitNode: n block: b next: nextBlock
 		x := self src: nd a into: self scratchB.
 		r := self dst: n.
 		asm ldr: r base: x offset: (self fieldOffset: nd aux).
+		(nd flags bitAnd: NF_FOLLOW) ~= 0 ifTrue: [
+			l := asm newLabel.
+			self emitForwardersTestTo: (self out: OUT_FOLLOW node: n index: (r bitOr: 255 << 8)).
+			(cgOuts + (cgOutCount - 1)) resume: l.
+			asm bind: l].
 		^self def: n from: r].
 	op = O_STOREFIELD ifTrue: [^self emitStore: n].
 	(op = O_OUTERLOAD or: [op = O_OUTERSTORE]) ifTrue: [^self emitOuterTemp: n].
@@ -851,8 +861,15 @@ conditionOf: n
 	nd op asInt32 = O_FCMP ifTrue: [^k caseOf: {[2] -> [COND_MI]. [3] -> [COND_GT]. [4] -> [COND_LS]. [5] -> [COND_GE]. [6] -> [COND_EQ]} otherwise: [COND_NE]].
 	^k caseOf: {[2] -> [COND_LT]. [3] -> [COND_GT]. [4] -> [COND_LE]. [5] -> [COND_GE]. [6] -> [COND_EQ]} otherwise: [COND_NE]
 !
+isNoForwarderTarget: v
+	"Value v is never a forwarder nor forwarded to: an immediate, nil, true or false, a constant class."
+	| k |
+	k := (ir node: v) tkind asInt32.
+	((ir node: v) op asInt32 = O_CONST and: [memory isPermanentlyEager: (ir node: v) aux asUInt64]) ifTrue: [^true].
+	^k = T_SMI or: [k = T_BOOL or: [k = T_NIL or: [k = T_CHAR]]]
+!
 emitCompare: n
-	| nd x y |
+	| nd x y l back |
 	nd := ir node: n.
 	nd op asInt32 = O_FCMP ifTrue: [
 		x := self dsrc: nd a into: D0.
@@ -872,6 +889,14 @@ emitCompare: n
 				ifFalse: [asm cmn: x imm: (ir node: nd b) aux negated]]
 		ifFalse: [
 			y := self src: nd b into: self scratchB.
+			((nd op asInt32 = O_EQ or: [nd op asInt32 = O_NE]) and: [(self isNoForwarderTarget: nd a) not and: [(self isNoForwarderTarget: nd b) not]]) ifTrue: [
+				"some object is a forwarder (becomeForward:): compare copies of both followed (out of line)"
+				l := self out: OUT_FOLLOW node: n index: ((x bitOr: y << 8) bitOr: 1 << 16).
+				back := asm newLabel.
+				(cgOuts + (cgOutCount - 1)) resume: back.
+				self emitForwardersTestTo: l.
+				asm cmp: x with: y.
+				^asm bind: back].
 			asm cmp: x with: y]
 !
 emitBranch: n block: b next: nextBlock
@@ -1437,16 +1462,25 @@ emitMul: n
 	self def: n from: X16
 !
 emitClassOf: n
-	| nd x r imm done ch |
+	"The class of a; a forwarder's target's, or (aux 1, a type switch's) its tagged class word, which is no class."
+	| nd x r imm done ch fwd |
 	nd := ir node: n.
 	x := self src: nd a into: self scratchB.
 	r := self dst: n.
 	imm := asm newLabel.
 	done := asm newLabel.
 	ch := asm newLabel.
+	nd aux = 0 ifTrue: [
+		fwd := self out: OUT_FOLLOW node: n index: ((x bitOr: r asInt64 << 8) bitOr: 2 << 16).
+		(cgOuts + (cgOutCount - 1)) resume: done].
 	asm ands: X16 with: x imm: 7.
 	asm b: imm if: COND_NE.
-	asm ldr: r base: x offset: 8.
+	asm ldr: X17 base: x offset: 8.
+	nd aux = 0 ifTrue: [
+		asm comment: 'a forwarder''s class word is tagged: follow it (out of line)'.
+		asm tst: X17 imm: 7.
+		asm b: fwd if: COND_NE].
+	asm mov: r with: X17.
 	asm b: done.
 	asm bind: imm.
 	asm tst: x imm: 1.
@@ -1770,9 +1804,9 @@ emitBoundSite: site node: n index: k miss: miss done: done
 	asm sub: X17 with: X17 imm: 3.
 	asm cmp: X17 imm: 3.
 	asm b: leaf if: COND_HI.
-	self emitBoundSiteCall: cell index: k argc: argc collecting: true done: done.
+	self emitBoundSiteCall: cell index: k argc: argc collecting: true miss: miss done: done.
 	asm bind: leaf.
-	self emitBoundSiteCall: cell index: k argc: argc collecting: false done: done
+	self emitBoundSiteCall: cell index: k argc: argc collecting: false miss: miss done: done
 !
 boundOwnerAddressOffset
 	^self cCoerce: ((self cCoerce: 0 to: 'FFIBoundSite *') fieldAddress: #ownerAddr) to: 'int64_t'
@@ -1792,7 +1826,7 @@ boundWrapperOffset
 boundResultTagOffset
 	^self cCoerce: ((self cCoerce: 0 to: 'FFIBoundSite *') fieldAddress: #resultTag) to: 'int64_t'
 !
-emitBoundSiteCall: cell index: k argc: argc collecting: collecting done: done
+emitBoundSiteCall: cell index: k argc: argc collecting: collecting miss: miss done: done
 	"Use contiguous outgoing VM slots (excluding receiver) as the wrapper's argument vector. The collecting path publishes its current frame; the boxing helper syncs it only if it needs it."
 	| off answered |
 	self emitBoundTraceIncrementAt: ffi boundSiteHitAddress.
@@ -1814,9 +1848,10 @@ emitBoundSiteCall: cell index: k argc: argc collecting: collecting done: done
 	collecting ifTrue: [
 		asm str: XZR base: X22 offset: runtime pendingBoundFrameOffset.
 		self emitReloadPinned].
-	"Zero OOP is validation rejection, not a miss. Native 0 and void are already boxed by the wrapper."
+	"Zero OOP is validation rejection, not a miss — unless a forwarder argument caused rejection, in which case fall back to the send (which follows arguments upfront). Native 0 and void are already boxed by the wrapper."
 	answered := asm newLabel.
 	asm cbnz: X0 to: answered.
+	self emitForwardersTestTo: miss.
 	asm mov: X0 with: X25.
 	asm bind: answered.
 	asm b: done
@@ -2470,6 +2505,30 @@ moveRegTo: phi from: r
 ! !
 
 !OptCodegen methodsFor: 'out of line'!
+emitFollowOut: o
+	"Some object is a forwarder (becomeForward:). Its index: register x, byte 1 register y (255: none), byte 2 what to do: 0 follow x (and y), 1 compare copies of x and y followed, 2 y := the class of a copy of x followed. Copies, since x and y keep the value their slots hold, which code after a call reloads: knowledge of the target's class must not reach the forwarder."
+	| x y mode |
+	x := o index bitAnd: 255.
+	y := (o index >> 8) bitAnd: 255.
+	mode := o index >> 16.
+	mode = 0 ifTrue: [
+		asm comment: 'some object is a forwarder (becomeForward:): follow it'.
+		self emitFollow: x.
+		y ~= 255 ifTrue: [self emitFollow: y]].
+	mode = 1 ifTrue: [
+		asm comment: 'some object is a forwarder (becomeForward:): compare the operands followed'.
+		x ~= self scratchA ifTrue: [asm mov: self scratchA with: x].
+		y ~= self scratchB ifTrue: [asm mov: self scratchB with: y].
+		self emitFollow: self scratchA.
+		self emitFollow: self scratchB.
+		asm cmp: self scratchA with: self scratchB].
+	mode = 2 ifTrue: [
+		asm comment: 'a forwarder (becomeForward:): its target''s class'.
+		x ~= self scratchB ifTrue: [asm mov: self scratchB with: x].
+		self emitFollow: self scratchB.
+		asm ldr: y base: self scratchB offset: 8].
+	asm b: o resume
+!
 out: kind node: n index: i
 	"An out-of-line path emitted after the code; answer its label."
 	| o |
@@ -2517,6 +2576,7 @@ emitOuts
 		o kind = OUT_ARRAY ifTrue: [self emitMakeArraySlow: o].
 		o kind = OUT_UNBOX ifTrue: [self emitUnboxSlow: o].
 		o kind = OUT_BOX ifTrue: [self emitBoxSlow: o].
+		o kind = OUT_FOLLOW ifTrue: [self emitFollowOut: o].
 		o kind = OUT_BARRIER ifTrue: [
 			asm comment: 'remember the old object: call the runtime'.
 			self emitBarrierCall: o].

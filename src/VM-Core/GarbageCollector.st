@@ -1,5 +1,5 @@
 VMCoreModule subclass: #GarbageCollector
-	instanceVariableNames: 'youngLo youngHi edenLo edenHi edenBox survLo survTop survHi survOtherLo survOtherHi oldLo oldTop oldHi oldAltLo oldAltHi oldBudget maxHeapBytes oldReserve gcEpoch statScavenges statFullGcs statScavengeUs statFullUs statAllocated statTenured remset remsetCount remsetCap startBits vlo verify toLo toTop toHi weakList weakCount weakCap finalizationPending statWeakCleared ftTop becomeFrom becomeTo updateWeakOwners invalidateWeakOwners'
+	instanceVariableNames: 'youngLo youngHi edenLo edenHi edenBox survLo survTop survHi survOtherLo survOtherHi oldLo oldTop oldHi oldAltLo oldAltHi oldBudget maxHeapBytes oldReserve gcEpoch statScavenges statFullGcs statScavengeUs statFullUs statAllocated statTenured remset remsetCount remsetCap startBits vlo verify toLo toTop toHi weakList weakCount weakCap finalizationPending statWeakCleared ftTop becomeFrom becomeTo updateWeakOwners invalidateWeakOwners youngForwarders oldForwarders stress stressCount stressYoung stressOld assetBloom'
 	classVariableNames: 'MIN_BUDGET TENURE_AGE'
 	package: 'VM-Core'!
 
@@ -16,7 +16,8 @@ declarations
 		(startBits 'uint8_t *') (vlo uint64_t) (verify int32_t -1)
 		(toLo uint64_t) (toTop uint64_t) (toHi uint64_t)
 		(weakList 'oop *') (weakCount size_t) (weakCap size_t) (finalizationPending bool) (statWeakCleared uint64_t)
-		(ftTop uint64_t) (becomeFrom oop) (becomeTo oop)
+		(ftTop uint64_t) (becomeFrom oop) (becomeTo oop) (youngForwarders uint64_t) (oldForwarders uint64_t) (stress int64_t -1) (stressCount uint64_t) (stressYoung uint64_t) (stressOld uint64_t)
+		(assetBloom 'uint64_t[512]')
 		(updateWeakOwners 'void (*)(bool (*)(oop *))') (invalidateWeakOwners 'void (*)(void)'))
 !
 initialize
@@ -256,18 +257,26 @@ validRef: v
 !
 verifySpaceFrom: lo to: hi old: isOld
 	<function>
-	| p young v |
+	| p young v h |
 	p := lo.
 	[p < hi] whileTrue: [
-		((self header: p) bitAnd: H_FORWARDED) ~= 0 ifTrue: [self fatal: 'verify: forwarded object %p' with: (self ptr: p)].
-		((self isPtr: (self rawClass: p)) and: [self validRef: (self rawClass: p)]) ifFalse: [self fatal: 'verify: bad class in %p' with: (self ptr: p)].
-		young := self isYoung: (self rawClass: p).
-		(self fmtHasPointers: (self formatOf: p)) ifTrue: [
-			0 to: (self numSlots: p) asInt64 - 1 do: [:i |
-				v := (self slotsOf: p) at: i.
-				(self validRef: v) ifFalse: [self fatal: 'verify: bad slot in %p: %p' with: (self ptr: p) with: (self ptr: v)].
-				((self isPtr: v) and: [self isYoung: v]) ifTrue: [young := true]]].
-		(isOld and: [young and: [((self header: p) bitAnd: H_REMEMBERED) = 0]]) ifTrue: [
+		h := self header: p.
+		(h bitAnd: H_FORWARDED) ~= 0 ifTrue: [self fatal: 'verify: gc-forwarded object %p' with: (self ptr: p)].
+		v := self rawClass: p.
+		((self formatOf: p) = F_FORWARDER or: [(v bitAnd: FWD_TAG) ~= 0])
+			ifTrue: [
+				"a forwarder: format F_FORWARDER, cleared hash, valid target, forwarder counter non-zero, remembered if old->young"
+				((self formatOf: p) = F_FORWARDER and: [(v bitAnd: 7) = FWD_TAG and: [(h bitAnd: (H_HASH_MASK asUInt64 << H_HASH_SHIFT)) = 0 and: [(isOld ifTrue: [oldForwarders > 0] ifFalse: [youngForwarders > 0]) and: [self validRef: (v bitClear: FWD_TAG)]]]]) ifFalse: [self fatal: 'verify: forwarded object %p' with: (self ptr: p)].
+				young := self isYoung: (v bitClear: FWD_TAG)]
+			ifFalse: [
+				((self isPtr: v) and: [self validRef: v]) ifFalse: [self fatal: 'verify: bad class in %p' with: (self ptr: p)].
+				young := self isYoung: v.
+				(self fmtHasPointers: (self formatOf: p)) ifTrue: [
+					0 to: (self numSlots: p) asInt64 - 1 do: [:i |
+						v := (self slotsOf: p) at: i.
+						(self validRef: v) ifFalse: [self fatal: 'verify: bad slot in %p: %p' with: (self ptr: p) with: (self ptr: v)].
+						((self isPtr: v) and: [self isYoung: v]) ifTrue: [young := true]]]].
+		(isOld and: [young and: [(h bitAnd: H_REMEMBERED) = 0]]) ifTrue: [
 			self fatal: 'verify: unremembered old object %p' with: (self ptr: p)].
 		p := p + (self objBytes: p)]
 !
@@ -298,15 +307,25 @@ afterGC
 	interpreter flushMethodCache.
 	interpreter afterGC.
 	jit afterGC.
+	self rebuildAssetBloom.
 	memory resetAllocLimit
 ! !
 
 !GarbageCollector methodsFor: 'scavenging'!
 scavCopy: o
 	<function>
-	| h bytes age dst |
+	| h bytes age dst pick c |
+	(o >= toLo and: [o < toHi]) ifTrue: [^o].
 	h := self header: o.
 	(h bitAnd: H_FORWARDED) ~= 0 ifTrue: [^self rawClass: o].
+	c := self rawClass: o.
+	(c bitAnd: FWD_TAG) ~= 0 ifTrue: [
+		"a forwarder (becomeForward:): references to it go to its target, which moves if young"
+		dst := c bitClear: FWD_TAG.
+		(self isYoung: dst) ifTrue: [dst := self scavCopy: dst].
+		self header: o put: (h bitOr: H_FORWARDED).
+		self rawClass: o put: dst.
+		^dst].
 	bytes := self objBytes: o.
 	age := (((h >> H_AGE_SHIFT) bitAnd: 3) + 1) asUInt32.
 	(age >= TENURE_AGE or: [toTop + bytes > toHi])
@@ -321,8 +340,10 @@ scavCopy: o
 			toTop := toTop + bytes.
 			libc memcpy: (self ptr: dst) from: (self ptr: o) size: bytes.
 			self header: dst put: ((h bitClear: H_GCBITS) bitOr: age asUInt64 << H_AGE_SHIFT)].
+	pick := stress > 0 and: [self stressPicks: o].
 	self header: o put: (h bitOr: H_FORWARDED).
 	self rawClass: o put: dst.
+	pick ifTrue: [self stressForward: dst].
 	^dst
 !
 scavRoot: p
@@ -387,10 +408,17 @@ clearWeakSlots: isDead
 !
 scavDead: v
 	<function>
+	| c |
 	((self isYoung: v value) not or: [v value >= toLo and: [v value < toHi]]) ifTrue: [^false].
-	((self header: v value) bitAnd: H_FORWARDED) = 0 ifTrue: [^true].
-	v value: (self rawClass: v value).
-	^false
+	((self header: v value) bitAnd: H_FORWARDED) ~= 0 ifTrue: [
+		v value: (self rawClass: v value).
+		^false].
+	c := self rawClass: v value.
+	(c bitAnd: FWD_TAG) ~= 0 ifTrue: [
+		"a forwarder only weak references reached: its target, if that lives"
+		v value: (c bitClear: FWD_TAG).
+		^self scavDead: v].
+	^true
 !
 scavScan: o
 	"Copy young referents of o; answer whether o still refers to young objects (weak slots excluded)."
@@ -398,6 +426,12 @@ scavScan: o
 	| young c s v |
 	young := false.
 	c := self rawClass: o.
+	(c bitAnd: FWD_TAG) ~= 0 ifTrue: [
+		"an old forwarder, remembered for its young target (or a stress forwarder)"
+		c := c bitClear: FWD_TAG.
+		(self isYoung: c) ifTrue: [c := self scavCopy: c].
+		self rawClass: o put: (c bitOr: FWD_TAG).
+		^self isYoung: c].
 	(self isYoung: c) ifTrue: [
 		c := self scavCopy: c.
 		self rawClass: o put: c.
@@ -415,6 +449,7 @@ scavenge
 	<function>
 	| t0 tenureScan kept o scan w |
 	interpreter beforeGC.
+	self stressBegin.
 	t0 := scheduler workClockHeldUs.
 	statScavenges := statScavenges + 1.
 	statAllocated := statAllocated + (self edenTop - edenLo).
@@ -443,6 +478,7 @@ scavenge
 			tenureScan := tenureScan + (self objBytes: tenureScan)]].
 	self clearWeakSlots: (self functionPointer: #scavDead:).
 	updateWeakOwners notNull ifTrue: [updateWeakOwners call: (self functionPointer: #scavDead:)].
+	interpreter updateLookedUpMDs: (self functionPointer: #scavDead:).
 	0 to: weakCount asInt64 - 1 do: [:k |
 		w := weakList at: k.
 		((self isYoung: w) not and: [((self header: w) bitAnd: H_REMEMBERED) = 0 and: [self refersToYoung: w]]) ifTrue: [self remember: w]].
@@ -453,6 +489,9 @@ scavenge
 	survHi := toHi.
 	self edenTop: edenLo.
 	self rememberIfOld: interpreter activeCtx.
+	youngForwarders := stressYoung.
+	oldForwarders := oldForwarders + stressOld.
+	self stressEnd.
 	self afterGC.
 	statScavengeUs := statScavengeUs + (scheduler workClockHeldUs - t0) asUInt64
 ! !
@@ -460,9 +499,16 @@ scavenge
 !GarbageCollector methodsFor: 'full GC'!
 fullCopy: o
 	<function>
-	| h bytes dst |
+	| h bytes dst c |
 	h := self header: o.
 	(h bitAnd: H_FORWARDED) ~= 0 ifTrue: [^self rawClass: o].
+	c := self rawClass: o.
+	(c bitAnd: FWD_TAG) ~= 0 ifTrue: [
+		"a forwarder (becomeForward:): references to it go to its target"
+		dst := self fullCopy: (c bitClear: FWD_TAG).
+		self header: o put: (h bitOr: H_FORWARDED).
+		self rawClass: o put: dst.
+		^dst].
 	bytes := self objBytes: o.
 	dst := ftTop.
 	ftTop := ftTop + bytes.
@@ -480,9 +526,16 @@ fullRoot: p
 !
 fullDead: v
 	<function>
-	((self header: v value) bitAnd: H_FORWARDED) = 0 ifTrue: [^true].
-	v value: (self rawClass: v value).
-	^false
+	| c |
+	((self header: v value) bitAnd: H_FORWARDED) ~= 0 ifTrue: [
+		v value: (self rawClass: v value).
+		^false].
+	c := self rawClass: v value.
+	(c bitAnd: FWD_TAG) ~= 0 ifTrue: [
+		"a forwarder only weak references reached: its target, if that lives"
+		v value: (c bitClear: FWD_TAG).
+		^self fullDead: v].
+	^true
 !
 fullGC
 	<function>
@@ -509,6 +562,7 @@ fullGC
 		scan := scan + (self objBytes: scan)].
 	self clearWeakSlots: (self functionPointer: #fullDead:).
 	updateWeakOwners notNull ifTrue: [updateWeakOwners call: (self functionPointer: #fullDead:)].
+	interpreter updateLookedUpMDs: (self functionPointer: #fullDead:).
 	self discard: oldLo size: oldUsed.
 	lo := oldLo.
 	hi := oldHi.
@@ -524,6 +578,8 @@ fullGC
 	oldBudget := live * 2 > MIN_BUDGET ifTrue: [live * 2] ifFalse: [MIN_BUDGET].
 	oldBudget > maxHeapBytes ifTrue: [oldBudget := maxHeapBytes].
 	self rememberIfOld: interpreter activeCtx.
+	youngForwarders := 0.
+	oldForwarders := 0.
 	self afterGC.
 	statFullUs := statFullUs + (scheduler workClockHeldUs - t0) asUInt64.
 	live > maxHeapBytes ifTrue: [self fatal: 'out of memory (%llu MB live, limit %zu MB)' with: live >> 20 with: maxHeapBytes >> 20]
@@ -555,10 +611,137 @@ oldAllocTry: bytes
 	^p
 ! !
 
+!GarbageCollector methodsFor: 'method assets'!
+markMethodAsset: o
+	"Record o in the bloom filter of warm method assets (CM_LITERALS / CM_BYTECODES)."
+	| x h1 h2 |
+	(self isPtr: o) ifFalse: [^self].
+	x := o >> 3.
+	h1 := ((x * 2654435761 asUInt64) >> 17) bitAnd: 32767.
+	h2 := ((x * 2246822519 asUInt64) >> 17) bitAnd: 32767.
+	assetBloom at: h1 >> 6 put: ((assetBloom at: h1 >> 6) bitOr: (1 asUInt64 << (h1 bitAnd: 63))).
+	assetBloom at: h2 >> 6 put: ((assetBloom at: h2 >> 6) bitOr: (1 asUInt64 << (h2 bitAnd: 63)))
+!
+maybeMethodAsset: o
+	"False means o is definitely not a warm method's literals or bytecodes."
+	| x h1 h2 |
+	(self isPtr: o) ifFalse: [^false].
+	x := o >> 3.
+	h1 := ((x * 2654435761 asUInt64) >> 17) bitAnd: 32767.
+	h2 := ((x * 2246822519 asUInt64) >> 17) bitAnd: 32767.
+	^((assetBloom at: h1 >> 6) bitAnd: (1 asUInt64 << (h1 bitAnd: 63))) ~= 0
+		and: [((assetBloom at: h2 >> 6) bitAnd: (1 asUInt64 << (h2 bitAnd: 63))) ~= 0]
+!
+noteAsset: o
+	<function>
+	(self isPtr: o) ifFalse: [^self].
+	self markMethodAsset: o.
+	(self unlikely: self forwardersExist) ifTrue: [self markMethodAsset: (memory follow: o)]
+!
+noteMethodAssets: m
+	<function>
+	(self isPtr: m) ifFalse: [^self].
+	self noteAsset: (self loadRef: m at: CM_LITERALS).
+	self noteAsset: (self loadRef: m at: CM_BYTECODES)
+!
+noteMDAssets: md
+	<function>
+	(self isPtr: md) ifFalse: [^self].
+	self noteAsset: (self loadRef: md at: MD_KEYS).
+	self noteAsset: (self loadRef: md at: MD_VALUES)
+!
+rebuildAssetBloom
+	<function>
+	libc memset: assetBloom value: 0 size: 512 * 8.
+	interpreter noteMethodAssets.
+	jit noteMethodAssets
+! !
+
 !GarbageCollector methodsFor: 'become'!
 becomeRoot: p
 	<function>
 	p value = becomeFrom ifTrue: [p value: becomeTo]
+!
+stressBegin
+	"SAMALTAK_FORWARD_STRESS=n: each scavenge turns every n-th object it copies that becomeForward: would forward lazily into a forwarder to a copy of it (see stressForward:)."
+	| e |
+	stress < 0 ifTrue: [
+		e := libc getenv: 'SAMALTAK_FORWARD_STRESS'.
+		stress := e notNull ifTrue: [(libc atoi: e) asInt64] ifFalse: [0]].
+	stressYoung := 0.
+	stressOld := 0
+!
+stressPicks: o
+	"Stress: whether the scavenge, about to copy o, turns the copy into a forwarder: every n-th object becomeForward: would forward lazily (decided on o, whose class word and address the special objects still hold)."
+	<function>
+	| c |
+	stressCount := stressCount + 1.
+	(stressCount rem: stress asUInt64) = 0 ifFalse: [^false].
+	oldTop + (self objBytes: o) > oldHi ifTrue: [^false].
+	(self fmtHasPointers: (self formatOf: o)) ifFalse: [(self formatOf: o) < F_W64 ifTrue: [^false]].
+	(self formatOf: o) = F_WEAK ifTrue: [^false].
+	c := self rawClass: o.
+	((self isYoung: c) or: [(self isYoung: (self rawClass: c)) or: [((self header: c) bitAnd: H_FORWARDED) ~= 0]]) ifTrue: [^false].
+	(self maybeMethodAsset: o) ifTrue: [^false].
+	^(memory forwardsEagerly: o) not
+!
+stressForward: o
+	"Stress (a scavenge just copied o): o becomes a forwarder to a copy of itself in old space, as if o had been forwarded by becomeForward:. References the collection updates later lead to o; stressEnd makes the roots refer to the copy, as becomeForward: does."
+	<function>
+	| bytes t |
+	bytes := self objBytes: o.
+	t := oldTop.
+	oldTop := oldTop + bytes.
+	libc memcpy: (self ptr: t) from: (self ptr: o) size: bytes.
+	self header: t put: ((self header: o) bitClear: H_GCBITS).
+	self header: o put: ((((self header: o) bitClear: ((H_FMT_MASK asUInt64 << H_FMT_SHIFT) bitOr: (H_HASH_MASK asUInt64 << H_HASH_SHIFT))) bitClear: H_IMMUTABLE) bitOr: F_FORWARDER asUInt64 << H_FMT_SHIFT).
+	self rawClass: o put: (t bitOr: FWD_TAG).
+	(self isYoung: o) ifTrue: [stressYoung := stressYoung + 1] ifFalse: [stressOld := stressOld + 1]
+!
+stressEnd
+	"The roots refer to the copies, as after becomeForward:; machine code's constants too (becomeForward: invalidates optimized code holding the object instead)."
+	| c |
+	stressYoung + stressOld = 0 ifTrue: [^self].
+	self invalidateNativeWeakOwners.
+	self forEachRoot: (self functionPointer: #followRoot:).
+	interpreter nframes = 0 ifTrue: [
+		c := interpreter activeCtx.
+		0 to: (self numSlots: c) asInt64 - 1 do: [:i | self followRoot: (self slotsOf: c) + i]].
+	jit allRoots: (self functionPointer: #followRoot:)
+!
+followRoot: p
+	<function>
+	(p value ~= 0 and: [memory isForwarder: p value]) ifTrue: [p value: (memory follow: p value)]
+!
+forwardersExist
+	"Some object is a forwarder: young ones until the next scavenge, old ones until the next full GC."
+	^youngForwarders + oldForwarders ~= 0
+!
+forward: from to: to
+	"Lazy one-way become: from becomes a forwarder to to. The frames and the VM's roots refer to to at once; any other reference when it is used (a send misses, a primitive follows its receiver and arguments upfront, ==, class and a block's receiver follow it) or when a collection copies the object holding it."
+	<function>
+	| h s |
+	h := self header: from.
+	self header: from put: ((((h bitClear: ((H_FMT_MASK asUInt64 << H_FMT_SHIFT) bitOr: (H_HASH_MASK asUInt64 << H_HASH_SHIFT))) bitClear: H_IMMUTABLE) bitOr: F_FORWARDER asUInt64 << H_FMT_SHIFT)).
+	self rawClass: from put: (to bitOr: FWD_TAG).
+	(self isYoung: from)
+		ifTrue: [youngForwarders := youngForwarders + 1]
+		ifFalse: [
+			oldForwarders := oldForwarders + 1.
+			((self isYoung: to) and: [(h bitAnd: H_REMEMBERED) = 0]) ifTrue: [self remember: from]].
+	jit forwarded: from.
+	self invalidateNativeWeakOwners.
+	becomeFrom := from.
+	becomeTo := to.
+	self forEachRoot: (self functionPointer: #becomeRoot:).
+	interpreter nframes = 0 ifTrue: [
+		"the running activation is activeCtx itself: its receiver and stack are its slots"
+		s := self slotsOf: interpreter activeCtx.
+		0 to: (self numSlots: interpreter activeCtx) asInt64 - 1 do: [:i | self becomeRoot: s + i].
+		self rememberIfOld: interpreter activeCtx].
+	interpreter refreshLiterals.
+	becomeFrom := memory nilOop.
+	becomeTo := memory nilOop
 !
 becomeForward: from to: to
 	"One-way become; call right after a full GC (no young objects)."
@@ -568,6 +751,7 @@ becomeForward: from to: to
 	becomeFrom := from.
 	becomeTo := to.
 	self invalidateNativeWeakOwners.
+	interpreter clearLookedUpMDs.
 	jit becomeMethod: from.
 	self forEachRoot: (self functionPointer: #becomeRoot:).
 	jit allRoots: (self functionPointer: #becomeRoot:).
@@ -578,7 +762,8 @@ becomeForward: from to: to
 			s := self slotsOf: p.
 			0 to: (self numSlots: p) asInt64 - 1 do: [:i | (s at: i) = from ifTrue: [s at: i put: to]]].
 		p := p + (self objBytes: p)].
-	self afterGC
+	self afterGC.
+	jit afterBecome
 !
 walkYoungSpace: fn data: data
 	"fn on every object of the survivor space and of eden."

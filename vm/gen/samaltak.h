@@ -279,10 +279,12 @@ typedef x_error_handler (*x_set_error_handler)(x_error_handler);
 #define FFI_STUB_TABLE_SIZE 4096
 #define FFI_WRAPPED_BYTES 2048
 #define FFI_WRAPPED_LIMIT 1024
+#define FWD_TAG 6
 #define F_BYTES 16
 #define F_EMPTY 0
 #define F_FIXED 1
 #define F_FIXVAR 3
+#define F_FORWARDER 5
 #define F_IMMEDIATE 7
 #define F_VAR 2
 #define F_W32 10
@@ -404,6 +406,7 @@ typedef x_error_handler (*x_set_error_handler)(x_error_handler);
 #define NF_BOUNDFFI 16384
 #define NF_DEAD 2
 #define NF_EQONLY 8192
+#define NF_FOLLOW 32768
 #define NF_GUARD 4
 #define NF_HOISTED 64
 #define NF_INRANGE 2048
@@ -448,7 +451,7 @@ typedef x_error_handler (*x_set_error_handler)(x_error_handler);
 #define OPT_MAX_DEOPTS 8
 #define OPT_MAX_DEOPT_ACTS 256
 #define OPT_MAX_DEOPT_VALS 8192
-#define OPT_MAX_DEPS 256
+#define OPT_MAX_DEPS 512
 #define OPT_MAX_EDGES 8192
 #define OPT_MAX_GENERATIONS 32
 #define OPT_MAX_HEADERS 16384
@@ -470,6 +473,7 @@ typedef x_error_handler (*x_set_error_handler)(x_error_handler);
 #define OUT_BOUND_FILL 13
 #define OUT_BOX 15
 #define OUT_DEOPT 1
+#define OUT_FOLLOW 16
 #define OUT_INTERRUPT 2
 #define OUT_LAZY 4
 #define OUT_NOTMADE 11
@@ -676,6 +680,7 @@ typedef x_error_handler (*x_set_error_handler)(x_error_handler);
 #define SL_ENTRY_IMM 7
 #define SL_ENTRY_SLOW 8
 #define SL_FLOAT 8589934592LL
+#define SL_FOLLOW 13
 #define SL_FUSED 4294967296LL
 #define SL_INTERRUPT 1
 #define SL_MUSTBEBOOLEAN 3
@@ -1070,7 +1075,7 @@ struct jit_state {
     oop true_oop;
     oop false_oop;
     int32_t interrupt;
-    int32_t pad;
+    int32_t forwarders;
     uint64_t frames;
     uint64_t exit_sp;
     uint64_t young_lo;
@@ -1446,6 +1451,7 @@ extern uint64_t cache_limit;
 extern uint64_t cache_top;
 extern bool bound_site_trace;
 extern uint64_t bound_trace_counts[3];
+extern uint64_t asset_bloom[512];
 extern uint64_t eden_box[2];
 extern uint64_t eden_hi;
 extern uint64_t eden_lo;
@@ -1453,6 +1459,7 @@ extern bool finalization_pending;
 extern uint64_t gc_epoch;
 extern size_t max_heap_bytes;
 extern size_t old_budget;
+extern uint64_t old_forwarders;
 extern uint64_t old_lo;
 extern uint64_t old_top;
 extern size_t remset_count;
@@ -1463,6 +1470,7 @@ extern uint64_t stat_scavenge_us;
 extern uint64_t stat_scavenges;
 extern uint64_t stat_tenured;
 extern uint64_t stat_weak_cleared;
+extern uint64_t young_forwarders;
 extern uint64_t young_hi;
 extern uint64_t young_lo;
 extern char *image_path;
@@ -1472,6 +1480,7 @@ extern size_t cstack_used;
 extern uint64_t frame_epoch;
 extern frame frames[65536];
 extern cache_entry icache[4096];
+extern bool md_overflow;
 extern int32_t nframes;
 extern oop *prim_base;
 extern int64_t prim_base_index;
@@ -1507,6 +1516,7 @@ extern uint64_t stat_walks;
 extern uint8_t fb_floats[1048576];
 extern bool bottom_returned;
 extern bool copying;
+extern bool drop_pending;
 extern bool flush_pending;
 extern uint64_t invalidations;
 extern int64_t jit_cache_mb;
@@ -1589,7 +1599,7 @@ extern oop specials_oop;
 extern oop true_oop;
 extern bool word_hash;
 extern int32_t ob_dep_count;
-extern oop ob_deps[256];
+extern oop ob_deps[512];
 extern int32_t ob_entry_block;
 extern bool ob_foreign;
 extern frame *ob_frame;
@@ -1599,7 +1609,7 @@ extern int32_t ob_unit_start;
 extern int32_t ob_valid_slots;
 extern uint64_t cg_code_start;
 extern int32_t cg_dep_count;
-extern int32_t cg_deps[256];
+extern int32_t cg_deps[512];
 extern int32_t cg_meta_count;
 extern int32_t cg_meta_words[262144];
 extern int32_t cg_pool_count;
@@ -1859,9 +1869,13 @@ uint64_t wrapped_argument_helper(int32_t tag);
 uint64_t wrapped_result_helper(int32_t tag);
 void become_forward(oop from, oop to);
 void collect_garbage(uint64_t need);
+void forward(oop from, oop to);
 void full_gc(void);
 void garbage_collector_init(uint64_t eden_bytes, uint64_t max_heap);
 void invalidate_native_weak_owners(void);
+void note_asset(oop o);
+void note_md_assets(oop md);
+void garbage_collector_note_method_assets(oop m);
 uint64_t old_alloc_try(uint64_t bytes);
 void register_weak_owners(void (*update)(bool (*)(oop *)), void (*invalidate)(void));
 void release_free_memory(void);
@@ -1888,7 +1902,9 @@ oop *active_slots(void);
 int64_t active_stackp(void);
 void interpreter_after_gc(void);
 void before_gc(void);
+bool cache_uses_asset(oop o);
 int32_t call_primitive(prim_fn fn, oop *b, int32_t n);
+void clear_looked_up_m_ds(void);
 bool interpreter_context(oop c, int64_t k, oop v);
 oop interpreter_context_field(int64_t i, oop c);
 oop context_slot(int64_t k, oop c);
@@ -1901,19 +1917,25 @@ void flush_frame(frame *f);
 void flush_if_married(oop o);
 void flush_method_cache(void);
 void flush_method_cache_selector(oop a_selector);
+void follow_slots(oop *b, int32_t n);
+bool interpreter_frame(int32_t i, oop o);
 bool frames_valid(bool (*valid)(oop));
+void heal_cold_method(oop m);
 void interpret(void);
 void interrupt_safepoint(void);
 bool is_married(oop o);
 uint64_t lookup_method(oop a_class, oop a_selector);
 oop marry(frame *f);
 void materialize_all(void);
+bool method(oop m, oop o);
+void interpreter_note_method_assets(void);
 void prim_commit(oop a_result);
 void print_activation(oop m, oop r, oop closure, FILE *f);
 void print_class_name(oop a_class, FILE *f);
 void print_symbol(oop s, FILE *f);
 frame *push_frame(oop m, int32_t n, uint64_t c, int32_t ecode);
 frame *push_frame_entry(cache_entry *e, int32_t n);
+void refresh_literals(void);
 void interpreter_roots(void (*fn)(oop *));
 int selector_argc(oop a_selector);
 oop sender_of(oop c, int64_t p, oop stop);
@@ -1922,6 +1944,9 @@ cache_entry *site_entry(uint8_t *site, uint64_t a_class, oop a_selector);
 void sync_frame(frame *f);
 bool terminate(oop c, oop target);
 frame *thaw_for(uint64_t code);
+void update_looked_up_m_ds(bool (*is_dead)(oop *));
+bool interpreter_uses_method_asset(oop o);
+bool uses_method_dict_asset(oop o);
 void interpreter_widow(frame *f);
 bool jit_baseline_compiler_compile(oop m);
 bool emit_pic_at(uint64_t pic);
@@ -1945,6 +1970,7 @@ uint64_t leaf_prim(uint64_t fp, uint64_t fn, uint64_t n);
 uint64_t jit_baseline_runtime_miss(frame *f, oop rcv, uint64_t ret);
 void nil_tests_changed(oop sel);
 bool nil_tests_inlinable(void);
+void note_nil_method_assets(void);
 uint64_t perform_miss(frame *f, oop rcv, uint64_t ret, uint64_t info);
 uint64_t jit_baseline_runtime_prim(frame *f, uint64_t fp, uint64_t fn, uint64_t info);
 int32_t prim_kind_of(int32_t p);
@@ -1955,6 +1981,7 @@ void jit_baseline_runtime_release(void);
 uint64_t return_slow(frame *f);
 void unlink_all(void);
 void unlink_selector(oop sel);
+bool uses_nil_method_asset(oop o);
 void jit_baseline_runtime_young_roots(void (*fn)(oop *));
 void jit_feedback_all_roots(void (*fn)(oop *));
 uint32_t deopt_flags_at(oop m, int64_t pc);
@@ -1971,6 +1998,7 @@ void prim_jit_send_sites(void);
 void prim_jit_worker_test(void);
 void activated(frame *f);
 uint64_t address_for(frame *f);
+void after_become(void);
 void jit_runtime_after_gc(void);
 void jit_runtime_all_roots(void (*fn)(oop *));
 void jit_runtime_back_jump(frame *f);
@@ -1994,6 +2022,7 @@ bool ensure_open(void);
 uint64_t entry_of_top(void);
 uint64_t exit_sync(frame *f);
 char *flag_name(uint32_t bit);
+void forwarded(oop o);
 bool headers_valid(bool (*valid)(oop));
 uint64_t interrupt(frame *f);
 uint64_t interrupt_at_entry(frame *f);
@@ -2009,6 +2038,8 @@ char *mode_name(int32_t m);
 int mode_named(char *name);
 void move(uint64_t dst, uint64_t src, uint64_t n);
 oop new_array(uint32_t n, oop *p);
+void jit_runtime_note_method_assets(void);
+bool opt_frames_hold(oop o);
 void opt_methods_changed(oop sel);
 int64_t opt_stat(int32_t i);
 bool parse_flags(char *s);
@@ -2026,6 +2057,7 @@ oop special_fast(int32_t k, oop *base);
 void jit_runtime_start(void);
 void sync_pending_bound_frame(void);
 uint64_t jit_runtime_tier_up(frame *f, int64_t loop);
+bool jit_runtime_uses_method_asset(oop o);
 uint64_t jit_runtime_widow(frame *f);
 uint64_t write_barrier(oop o, oop v);
 void jit_runtime_young_roots(void (*fn)(oop *));
@@ -2089,12 +2121,17 @@ oop class_of(oop o);
 uint32_t fixed_fields(oop o);
 uint64_t float_oop(double d);
 double float_val(oop o);
+bool forwards_eagerly(oop o);
 size_t indexable_size(oop o);
 oop instantiate(oop cls, uint64_t n, int *err);
 bool int64_of(oop o, int64_t *out);
 uint64_t int64_oop(int64_t v);
 bool is_float(oop o);
 bool is_kind_of_string(oop o);
+bool is_method_or_md(oop o);
+bool is_method_or_md_class(oop c);
+bool is_method_or_md_or_root_class(uint64_t c);
+bool is_permanently_eager(oop o);
 uint64_t large_int_from(oop v, bool negative);
 void memory_init(uint64_t eden_bytes, uint64_t max_heap);
 void pop_root(void);
@@ -2189,10 +2226,12 @@ void opt_runtime_flushed(void);
 bool header_valid(jit_method *o, bool (*valid)(oop));
 int32_t initial_count(oop m);
 void invalidate_all(void);
+void invalidate_embedding(oop o);
 void invalidate_selector(oop sel);
 uint64_t opt_runtime_leave(frame *f, bool after);
 oop opt_runtime_make_array(frame *f, uint64_t n);
 void materialize(frame *f);
+void opt_runtime_note_method_assets(void);
 void opt_runtime_release(void);
 uint64_t opt_runtime_resume(frame *f);
 uint64_t return_bottom(frame *f, int64_t k);
@@ -2200,6 +2239,7 @@ oop send_from(frame *f, uint64_t ret);
 uint64_t stack_full(frame *f);
 uint64_t opt_runtime_tier_up(frame *f, int64_t loop);
 uint64_t unit_entry_of(uint64_t m, int64_t s);
+bool opt_runtime_uses_method_asset(oop o);
 void opt_runtime_young_roots(void (*fn)(oop *));
 void install_trace_function(prim_fn fn, int n);
 void install_try_guard(prim_try_guard guard, int n);

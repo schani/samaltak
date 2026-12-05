@@ -47,6 +47,7 @@ static void ffi_big_integer_quo(const uint64_t *a, int64_t an, const uint64_t *b
 static void ffi_big_integer_rem(const uint64_t *a, int64_t an, const uint64_t *b, int64_t bn, big_integer_native_result *out);
 static void ffi_big_integer_sub(const uint64_t *a, int64_t an, const uint64_t *b, int64_t bn, big_integer_native_result *out);
 static int64_t ffi_test_non_negative_i64(int64_t value);
+static void follow_elements(oop args, int32_t n);
 static void invalidate_bindings(void);
 static uint64_t invocation_entry(oop owner, int32_t *arity);
 static void invoke_bound_array(oop args);
@@ -122,9 +123,17 @@ static void bind_or_invoke(bool invoke)
     uint8_t local_6[6];
     uint8_t *abi_tags;
     int32_t i_5;
+    uint64_t r_element;
+    uint64_t v_2;
+    uint64_t r_follow;
+    uint64_t p;
+    uint64_t r_element_2;
+    uint64_t v_3;
+    uint64_t r_follow_2;
+    uint64_t p_2;
     uint64_t entry;
     uint64_t bits;
-    oop v_2;
+    oop v_4;
     first = invoke ? 1 : 0;
     if (!(prim_nargs == (invoke ? 6 : 4))) {
         prim_status = PS_FAIL;
@@ -242,7 +251,19 @@ static void bind_or_invoke(bool invoke)
         for (i_5 = 0; i_5 <= n - 1; i_5++) {
             tag = tags[i_5];
             if (tag == 8) {
-                if (!ffi_primitives_borrow(*(uint64_t *)(arg_array + 16 + 8 * i_5), words + slot, words + (slot + 1))) {
+                if (!ffi_primitives_borrow(({
+    v_2 = *(uint64_t *)(arg_array + 16 + 8 * i_5);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        v_2 = ({
+    p = v_2;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_element = v_2;
+    r_element; }), words + slot, words + (slot + 1))) {
                     prim_status = PS_FAIL;
                     prim_error_code = -1;
                     return;
@@ -250,7 +271,19 @@ static void bind_or_invoke(bool invoke)
                 abi_tags[slot] = 5;
                 slot = slot + 1;
                 tag = 4;
-            } else if (!marshal(*(uint64_t *)(arg_array + 16 + 8 * i_5), tag, words + slot)) {
+            } else if (!marshal(({
+    v_3 = *(uint64_t *)(arg_array + 16 + 8 * i_5);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        v_3 = ({
+    p_2 = v_3;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)(p_2 + 8)) & FWD_TAG) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_2;
+    r_follow_2; });
+    }
+    r_element_2 = v_3;
+    r_element_2; }), tag, words + slot)) {
                 prim_status = PS_FAIL;
                 prim_error_code = -1;
                 return;
@@ -266,8 +299,8 @@ static void bind_or_invoke(bool invoke)
         return;
     }
     bits = ((uint64_t (*)(uint64_t *))entry)(words);
-    v_2 = ffi_primitives_box(bits, result);
-    prim_result = v_2;
+    v_4 = ffi_primitives_box(bits, result);
+    prim_result = v_4;
     prim_status = PS_OK;
 }
 
@@ -301,8 +334,20 @@ static int32_t binding_slot_for(oop owner)
 /* FFIPrimitives>>borrow:into:length: */
 static bool ffi_primitives_borrow(oop slice, uint64_t *out, uint64_t *length)
 {
+    uint64_t r_element;
+    uint64_t v;
+    uint64_t r_follow;
+    uint64_t p;
     uint64_t bytes;
+    uint64_t r_element_2;
+    uint64_t v_2;
+    uint64_t r_follow_2;
+    uint64_t p_2;
     uint64_t offset_oop;
+    uint64_t r_element_3;
+    uint64_t v_3;
+    uint64_t r_follow_3;
+    uint64_t p_3;
     uint64_t length_oop;
     int64_t start;
     int64_t len;
@@ -310,12 +355,48 @@ static bool ffi_primitives_borrow(oop slice, uint64_t *out, uint64_t *length)
     if (!((slice != 0) && ((slice & 7) == 0) && ((*(uint64_t *)(slice + 8) == cls_array) && (((int32_t)(((*(uint64_t *)slice) >> H_FMT_SHIFT) & H_FMT_MASK) == F_VAR) && ((uint32_t)*(uint64_t *)slice == 3))))) {
         return false;
     }
-    bytes = *(uint64_t *)(slice + 16 + 0);
+    bytes = ({
+    v = *(uint64_t *)(slice + 16 + 0);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        v = ({
+    p = v;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_element = v;
+    r_element; });
     if (!(((bytes & 7) == 0) && ((*(uint64_t *)(bytes + 8) == cls_bytearray) && ((int32_t)(((*(uint64_t *)bytes) >> H_FMT_SHIFT) & H_FMT_MASK) >= F_BYTES)))) {
         return false;
     }
-    offset_oop = *(uint64_t *)(slice + 16 + 8);
-    length_oop = *(uint64_t *)(slice + 16 + 16);
+    offset_oop = ({
+    v_2 = *(uint64_t *)(slice + 16 + 8);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        v_2 = ({
+    p_2 = v_2;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)(p_2 + 8)) & FWD_TAG) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_2;
+    r_follow_2; });
+    }
+    r_element_2 = v_2;
+    r_element_2; });
+    length_oop = ({
+    v_3 = *(uint64_t *)(slice + 16 + 16);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        v_3 = ({
+    p_3 = v_3;
+    while (((p_3 & 7) == 0) && (((*(uint64_t *)(p_3 + 8)) & FWD_TAG) != 0)) {
+        p_3 = (*(uint64_t *)(p_3 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_3 = p_3;
+    r_follow_3; });
+    }
+    r_element_3 = v_3;
+    r_element_3; });
     if (!(((offset_oop & 1) != 0) && ((length_oop & 1) != 0))) {
         return false;
     }
@@ -998,6 +1079,36 @@ void fill_bound_site(ffi_bound_site *site, oop owner, oop expected, oop selector
     describe_bound_owner(owner, n, site);
 }
 
+/* FFIPrimitives>>followElements:count: */
+static void follow_elements(oop args, int32_t n)
+{
+    int32_t i;
+    uint64_t r_element;
+    uint64_t v;
+    uint64_t r_follow;
+    uint64_t p;
+    uint64_t v_2;
+    for (i = 0; i <= n - 1; i++) {
+        v_2 = ({
+    v = *(uint64_t *)(args + 16 + 8 * i);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        v = ({
+    p = v;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_element = v;
+    r_element; });
+        *(uint64_t *)(args + 16 + 8 * i) = v_2;
+        if (((v_2 & 7) == 0) && ((v_2 - young_lo < young_hi - young_lo) && ((!((uint64_t)(args - young_lo) < young_hi - young_lo)) && (((*(uint64_t *)args) & H_REMEMBERED) == 0)))) {
+            remember(args);
+        }
+    }
+}
+
 /* FFIPrimitives>>invalidateBindings */
 static void invalidate_bindings(void)
 {
@@ -1015,13 +1126,29 @@ static uint64_t invocation_entry(oop owner, int32_t *arity)
     uint64_t entry;
     int32_t local;
     int32_t *result;
+    uint64_t r_element;
+    uint64_t v;
+    uint64_t r_follow;
+    uint64_t p;
     entry = bound_entry(owner, arity);
     if ((entry != 0) || can_publish_code()) {
         return entry;
     }
     memset(&local, 0, sizeof local);
     result = &local;
-    return prepare_entry(*(uint64_t *)(owner + 16 + 0), arity, result, (bool *)NULL, true);
+    return prepare_entry(({
+    v = *(uint64_t *)(owner + 16 + 0);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        v = ({
+    p = v;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_element = v;
+    r_element; }), arity, result, (bool *)NULL, true);
 }
 
 /* FFIPrimitives>>invokeBoundArray: */
@@ -1049,6 +1176,9 @@ static void invoke_bound_array(oop args)
         prim_result = false_oop;
         prim_status = PS_OK;
         return;
+    }
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        follow_elements(args, *arity);
     }
     call_bound(entry, (oop *)(args + 16));
 }
@@ -1089,18 +1219,50 @@ static bool marshal(oop o, int32_t tag, uint64_t *out)
 /* FFIPrimitives>>marshalCompare:into: */
 static bool marshal_compare(oop array, uint64_t *words)
 {
+    uint64_t r_element;
+    uint64_t v;
+    uint64_t r_follow;
+    uint64_t p;
     uint64_t count;
     uint64_t local;
     uint64_t *length;
     int i;
-    if (!marshal(*(uint64_t *)(array + 16 + 16), 4, words + 2)) {
+    uint64_t r_element_2;
+    uint64_t v_2;
+    uint64_t r_follow_2;
+    uint64_t p_2;
+    if (!marshal(({
+    v = *(uint64_t *)(array + 16 + 16);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        v = ({
+    p = v;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_element = v;
+    r_element; }), 4, words + 2)) {
         return false;
     }
     count = words[2];
     memset(&local, 0, sizeof local);
     length = &local;
     for (i = 0; i <= 1; i++) {
-        if (!ffi_primitives_borrow(*(uint64_t *)(array + 16 + 8 * i), words + i, length)) {
+        if (!ffi_primitives_borrow(({
+    v_2 = *(uint64_t *)(array + 16 + 8 * i);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        v_2 = ({
+    p_2 = v_2;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)(p_2 + 8)) & FWD_TAG) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_2;
+    r_follow_2; });
+    }
+    r_element_2 = v_2;
+    r_element_2; }), words + i, length)) {
             return false;
         }
         if (count > *length) {
@@ -1783,9 +1945,25 @@ static uint64_t prepare_entry(oop descriptor, int32_t *arity, int32_t *result_ou
     int32_t n;
     int32_t slots;
     int32_t result;
+    uint64_t r_element;
+    uint64_t v;
+    uint64_t r_follow;
+    uint64_t p;
     uint64_t library_oop;
+    uint64_t r_element_2;
+    uint64_t v_2;
+    uint64_t r_follow_2;
+    uint64_t p_2;
     uint64_t symbol_oop;
+    uint64_t r_element_3;
+    uint64_t v_3;
+    uint64_t r_follow_3;
+    uint64_t p_3;
     uint64_t tag_oop;
+    uint64_t r_element_4;
+    uint64_t v_4;
+    uint64_t r_follow_4;
+    uint64_t p_4;
     uint64_t result_oop;
     uint64_t count;
     uint8_t local[128];
@@ -1807,10 +1985,58 @@ static uint64_t prepare_entry(oop descriptor, int32_t *arity, int32_t *result_ou
     if (!((descriptor != 0) && ((descriptor & 7) == 0) && ((*(uint64_t *)(descriptor + 8) == cls_array) && (((int32_t)(((*(uint64_t *)descriptor) >> H_FMT_SHIFT) & H_FMT_MASK) == F_VAR) && ((uint32_t)*(uint64_t *)descriptor == 4))) && (((*(uint64_t *)descriptor) & H_IMMUTABLE) != 0))) {
         return 0;
     }
-    library_oop = *(uint64_t *)(descriptor + 16 + 0);
-    symbol_oop = *(uint64_t *)(descriptor + 16 + 8);
-    tag_oop = *(uint64_t *)(descriptor + 16 + 16);
-    result_oop = *(uint64_t *)(descriptor + 16 + 24);
+    library_oop = ({
+    v = *(uint64_t *)(descriptor + 16 + 0);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        v = ({
+    p = v;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_element = v;
+    r_element; });
+    symbol_oop = ({
+    v_2 = *(uint64_t *)(descriptor + 16 + 8);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        v_2 = ({
+    p_2 = v_2;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)(p_2 + 8)) & FWD_TAG) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_2;
+    r_follow_2; });
+    }
+    r_element_2 = v_2;
+    r_element_2; });
+    tag_oop = ({
+    v_3 = *(uint64_t *)(descriptor + 16 + 16);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        v_3 = ({
+    p_3 = v_3;
+    while (((p_3 & 7) == 0) && (((*(uint64_t *)(p_3 + 8)) & FWD_TAG) != 0)) {
+        p_3 = (*(uint64_t *)(p_3 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_3 = p_3;
+    r_follow_3; });
+    }
+    r_element_3 = v_3;
+    r_element_3; });
+    result_oop = ({
+    v_4 = *(uint64_t *)(descriptor + 16 + 24);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        v_4 = ({
+    p_4 = v_4;
+    while (((p_4 & 7) == 0) && (((*(uint64_t *)(p_4 + 8)) & FWD_TAG) != 0)) {
+        p_4 = (*(uint64_t *)(p_4 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_4 = p_4;
+    r_follow_4; });
+    }
+    r_element_4 = v_4;
+    r_element_4; });
     if (!(((library_oop & 7) == 0) && (((symbol_oop & 7) == 0) && (((tag_oop & 7) == 0) && ((*(uint64_t *)(tag_oop + 8) == cls_bytearray) && ((int32_t)(((*(uint64_t *)tag_oop) >> H_FMT_SHIFT) & H_FMT_MASK) >= F_BYTES)) && ((result_oop & 1) != 0))))) {
         return 0;
     }
@@ -1941,9 +2167,13 @@ void prim_ffi_prepare(void)
     int32_t *result;
     bool local_3;
     bool *untryable;
+    uint64_t r_element;
+    uint64_t v;
+    uint64_t r_follow;
+    uint64_t p;
     int32_t slot;
-    int64_t v;
-    uint64_t v_2;
+    int64_t v_2;
+    uint64_t v_3;
     if (!(prim_nargs == 0)) {
         prim_status = PS_FAIL;
         prim_error_code = -1;
@@ -1968,7 +2198,19 @@ void prim_ffi_prepare(void)
     result = &local_2;
     memset(&local_3, 0, sizeof local_3);
     untryable = &local_3;
-    entry = prepare_entry(*(uint64_t *)(owner + 16 + 0), arity, result, untryable, stateless);
+    entry = prepare_entry(({
+    v = *(uint64_t *)(owner + 16 + 0);
+    if (__builtin_expect(young_forwarders + old_forwarders != 0, 0)) {
+        v = ({
+    p = v;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+    }
+    r_element = v;
+    r_element; }), arity, result, untryable, stateless);
     if (entry == 0) {
         prim_status = PS_FAIL;
         prim_error_code = -1;
@@ -2008,10 +2250,10 @@ void prim_ffi_prepare(void)
         binding_serial = binding_serial + 1;
     }
     binding_serials[slot] = binding_serial == 0xFFFFFFFFFFFFFFFFULL ? 0 : binding_serial;
-    v = (int64_t)(binding_session | ((uint64_t)slot));
-    v_2 = (uint64_t)((v << 1) | 1);
-    *(uint64_t *)(owner + 16 + 8) = v_2;
-    if (((v_2 & 7) == 0) && ((v_2 - young_lo < young_hi - young_lo) && ((!((uint64_t)(owner - young_lo) < young_hi - young_lo)) && (((*(uint64_t *)owner) & H_REMEMBERED) == 0)))) {
+    v_2 = (int64_t)(binding_session | ((uint64_t)slot));
+    v_3 = (uint64_t)((v_2 << 1) | 1);
+    *(uint64_t *)(owner + 16 + 8) = v_3;
+    if (((v_3 & 7) == 0) && ((v_3 - young_lo < young_hi - young_lo) && ((!((uint64_t)(owner - young_lo) < young_hi - young_lo)) && (((*(uint64_t *)owner) & H_REMEMBERED) == 0)))) {
         remember(owner);
     }
     prim_result = true_oop;

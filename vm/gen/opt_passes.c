@@ -1916,12 +1916,18 @@ static bool is_invariant_field_load(int32_t n, int32_t h)
     opt_node *nd_2;
     uint64_t o;
     oop r_class_of;
+    uint64_t r_follow;
+    uint64_t p;
+    uint64_t o_2;
     oop v_2;
     oop cx;
     oop r_known_class_of_2;
     opt_node *nd_3;
-    uint64_t o_2;
+    uint64_t o_3;
     oop r_class_of_2;
+    uint64_t r_follow_2;
+    uint64_t p_2;
+    uint64_t o_4;
     oop v_3;
     oop cy;
     nd = opt_nodes + n;
@@ -1974,7 +1980,14 @@ exit_block:;
         goto exit_class_of;
     }
     if ((o & 7) == 0) {
-        r_class_of = *(uint64_t *)(o + 8);
+        o_2 = ({
+    p = o;
+    while (((p & 7) == 0) && (((*(uint64_t *)(p + 8)) & FWD_TAG) != 0)) {
+        p = (*(uint64_t *)(p + 8)) & 18446744073709551609ULL;
+    }
+    r_follow = p;
+    r_follow; });
+        r_class_of = *(uint64_t *)(o_2 + 8);
         goto exit_class_of;
     }
     if ((o & 7) == 2) {
@@ -2006,21 +2019,28 @@ exit_known_class_of:;
     if (snapshot_mode) {
         v_3 = constant_class(y);
     } else {
-        o_2 = (uint64_t)nd_3->aux;
+        o_3 = (uint64_t)nd_3->aux;
         v_3 = ({
-    if ((o_2 & 1) != 0) {
+    if ((o_3 & 1) != 0) {
         r_class_of_2 = cls_smallint;
         goto exit_class_of_2;
     }
-    if ((o_2 & 7) == 0) {
-        r_class_of_2 = *(uint64_t *)(o_2 + 8);
+    if ((o_3 & 7) == 0) {
+        o_4 = ({
+    p_2 = o_3;
+    while (((p_2 & 7) == 0) && (((*(uint64_t *)(p_2 + 8)) & FWD_TAG) != 0)) {
+        p_2 = (*(uint64_t *)(p_2 + 8)) & 18446744073709551609ULL;
+    }
+    r_follow_2 = p_2;
+    r_follow_2; });
+        r_class_of_2 = *(uint64_t *)(o_4 + 8);
         goto exit_class_of_2;
     }
-    if ((o_2 & 7) == 2) {
+    if ((o_3 & 7) == 2) {
         r_class_of_2 = cls_char;
         goto exit_class_of_2;
     }
-    if ((o_2 & 7) == 4) {
+    if ((o_3 & 7) == 4) {
         r_class_of_2 = cls_smallfloat;
         goto exit_class_of_2;
     }
@@ -3795,6 +3815,8 @@ exit_is_numbered:;
     r_is_numbered; })) {
                 if ((int32_t)nd->op == O_LOADFIELD) {
                     nd->aux2 = (nd->aux >= 0) && ((nd->aux < 64) && (fields[nd->aux] > mem)) ? fields[nd->aux] : mem;
+                } else if (((int32_t)nd->op == O_EQ) || (((int32_t)nd->op == O_NE) || (((int32_t)nd->op == O_CLASSOF) || ((int32_t)nd->op == O_CLASSIS)))) {
+                    nd->aux2 = mem;
                 }
                 h = (((uint64_t)((((((int64_t)nd->op * 31 + nd->a) * 31 + nd->b) * 31 + nd->aux) * 31 + nd->aux2) * 31 + (int64_t)nd->tcls)) >> 3) & 4095;
                 found = -1;
@@ -3808,7 +3830,7 @@ exit_is_numbered:;
                 m = ps_heads[h];
                 while ((m >= 0) && (found < 0)) {
                     md = opt_nodes + m;
-                    if ((nd->op == md->op) && ((nd->a == md->a) && ((nd->b == md->b) && ((nd->aux == md->aux) && ((nd->aux2 == md->aux2) && ((nd->tcls == md->tcls) && (nd->tkind == md->tkind)))))) && ((md->block >= 0) && ({
+                    if ((nd->op == md->op) && ((nd->a == md->a) && ((nd->b == md->b) && ((nd->aux == md->aux) && ((nd->aux2 == md->aux2) && ((nd->tcls == md->tcls) && ((nd->tkind == md->tkind) && ((nd->flags & NF_FOLLOW) == (md->flags & NF_FOLLOW)))))))) && ((md->block >= 0) && ({
     x = md->block;
     (ps_pre[x] <= ps_pre[b]) && (ps_post[b] <= ps_post[x]); }))) {
                         found = m;

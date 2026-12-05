@@ -14,12 +14,15 @@ declarations
 primClass
 	<vmPrimitive: 78 name: 'class'>
 	<leaf>
-	self answer: (memory classOf: (self argCount > 0 ifTrue: [self arg: 0] ifFalse: [self receiver]))
+	| o |
+	o := self argCount > 0 ifTrue: [self arg: 0] ifFalse: [self receiver].
+	gc forwardersExist ifTrue: [o := memory follow: o].
+	self answer: (memory classOf: o)
 !
 primIdentical
 	<vmPrimitive: 79 name: 'identical'>
 	<leaf>
-	self answerBool: self receiver = self arg0
+	self answerBool: (self receiver = self arg0 or: [gc forwardersExist and: [(memory follow: self receiver) = (memory follow: self arg0)]])
 !
 primIdentityHash
 	<vmPrimitive: 77 name: 'identityHash'>
@@ -143,6 +146,7 @@ primInstVarAtPut
 		r := self receiver.
 		v := self arg: 1].
 	self storeRef: r at: k put: v.
+	(k >= 1 and: [k <= 3 and: [self unlikely: (memory isMethodOrMD: r)]]) ifTrue: [gc noteAsset: v].
 	self answer: v
 !
 primShallowCopy
@@ -243,13 +247,58 @@ primAllInstances
 	instancesResult := 0.
 	self answer: a
 !
+isMethodAsset: o
+	"o is CM_LITERALS or CM_BYTECODES of an active, compiled, inlined, or nil-test method."
+	<function>
+	| f |
+	f := self formatOf: o.
+	(f = F_VAR or: [f >= F_BYTES]) ifFalse: [^false].
+	(gc maybeMethodAsset: o) ifFalse: [^false].
+	^(interpreter usesMethodAsset: o) or: [jit usesMethodAsset: o]
+!
 primBecomeForward
 	<vmPrimitive: 88 name: 'becomeForward'>
-	((self isPtr: self receiver) and: [(self isPtr: self arg0) and: [self receiver ~= memory nilOop]]) ifFalse: [^self fail].
-	interpreter flushIfMarried: self receiver.
-	gc fullGC.
-	gc becomeForward: self receiver to: self arg0.
-	self answer: self receiver
+	| from to held f maybe mdAsset cacheAsset |
+	from := memory follow: self receiver.
+	to := memory follow: self arg0.
+	((self isPtr: from) and: [(self isPtr: to) and: [from ~= memory nilOop]]) ifFalse: [^self fail].
+	from = to ifTrue: [^self answer: to].
+	self hash: from into: to.
+	((memory forwardsEagerly: from) or: [(memory forwardsEagerly: to) or: [self isMethodAsset: from]])
+		ifTrue: [
+			interpreter flushIfMarried: from.
+			gc fullGC.
+			gc becomeForward: (memory follow: self receiver) to: (memory follow: self arg0)]
+		ifFalse: [
+			f := self formatOf: from.
+			maybe := (f = F_VAR or: [f >= F_BYTES]) and: [gc maybeMethodAsset: from].
+			mdAsset := f = F_VAR and: [(maybe or: [interpreter mdOverflowed]) and: [interpreter usesMethodDictAsset: from]].
+			cacheAsset := mdAsset not and: [maybe and: [interpreter cacheUsesAsset: from]].
+			held := jit optFramesHold: from.
+			gc forward: from to: to.
+			mdAsset
+				ifTrue: [
+					interpreter flushMethodCache.
+					interpreter clearLookedUpMDs.
+					jit methodsChanged.
+					jit optMethodsChanged: memory nilOop]
+				ifFalse: [
+					cacheAsset ifTrue: [interpreter flushMethodCache]].
+			"optimized frames that held from may know its class: they continue as Contexts (their code stays), made after the frames refer to to"
+			held ifTrue: [interpreter materializeAll]].
+	self answer: self arg0
+!
+hash: from into: to
+	"to takes over from's identity hash (as Pharo's becomeForward:), so that identity-hashed collections holding from find to; not a Symbol's (method dictionaries are hashed by it), and preserving to's hash if from had none. A method's machine code is found by its hash: to's is dropped first."
+	<function>
+	| m c h |
+	c := self rawClass: to.
+	(c = (memory special: SO_BYTESYMBOL) or: [c = (memory special: SO_WIDESYMBOL)]) ifTrue: [^self].
+	m := H_HASH_MASK asUInt64 << H_HASH_SHIFT.
+	h := (self header: from) bitAnd: m.
+	h = 0 ifTrue: [^self].
+	c = (memory special: SO_COMPILEDMETHOD) ifTrue: [jit becomeMethod: to].
+	self header: to put: (((self header: to) bitClear: m) bitOr: h)
 !
 primSpecialObjectsArray
 	<vmPrimitive: 89 name: 'specialObjectsArray'>

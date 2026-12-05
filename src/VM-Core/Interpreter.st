@@ -1,5 +1,5 @@
 VMCoreModule subclass: #Interpreter
-	instanceVariableNames: 'activeCtx tmpRoots primStatus primErrorCode primNargs primBase primBaseIndex primResult resendSelector resendArgc cstack frames nframes cstackUsed tagClass stackLimit stackCheckAt stackCheckDue stackCheckHash safepointAtEntry statMaterialized statFlushes frameEpoch cache icache specialArgc ip sp fp lits fr sel cls argc result epoch newMethod newBcs newLits newTemps newFsize newEcode newFp newCode'
+	instanceVariableNames: 'activeCtx tmpRoots primStatus primErrorCode primNargs primBase primBaseIndex primResult resendSelector resendArgc cstack frames nframes cstackUsed tagClass stackLimit stackCheckAt stackCheckDue stackCheckHash safepointAtEntry statMaterialized statFlushes frameEpoch cache icache cachedMethods cachedMethodCount cachedMethodsOverflow cachedMethodSet mdList mdCount mdOverflow mdSet specialArgc ip sp fp lits fr sel cls argc result epoch newMethod newBcs newLits newTemps newFsize newEcode newFp newCode'
 	classVariableNames: 'CACHE_SIZE CSTACK_SLOTS ICACHE_SIZE MAX_FRAMES'
 	package: 'VM-Core'!
 
@@ -21,6 +21,8 @@ declarations
 		(stackLimit int64_t 1000000) (stackCheckAt uint64_t) (stackCheckDue bool) (stackCheckHash uint32_t) (safepointAtEntry bool)
 		(statMaterialized uint64_t) (statFlushes uint64_t) (frameEpoch uint64_t)
 		(cache 'CacheEntry[CACHE_SIZE]') (icache 'CacheEntry[ICACHE_SIZE]')
+		(cachedMethods 'oop[2048]') (cachedMethodCount int32_t) (cachedMethodsOverflow bool) (cachedMethodSet 'oop[4096]')
+		(mdList 'oop[2048]') (mdCount int32_t) (mdOverflow bool) (mdSet 'oop[4096]')
 		(specialArgc 'int32_t[32]')
 		(ip 'uint8_t *') (sp 'oop *') (fp 'oop *') (lits 'oop *') (fr 'Frame *') (sel oop) (cls oop) (argc int32_t) (result oop) (epoch uint64_t)
 		(newMethod oop) (newBcs 'uint8_t *') (newLits 'oop *') (newTemps int32_t) (newFsize int32_t) (newEcode int32_t) (newFp 'oop *') (newCode uint64_t))
@@ -161,8 +163,82 @@ roots: fn
 			w := w + 1].
 		w := w max: hi]
 !
+frame: i holds: o
+	"Frame i's receiver, arguments, temps or stack (not an optimized frame's raw slots) include o (directly or through a forwarder chain)."
+	<function>
+	<var: #w type: 'int64_t'>
+	<var: #hi type: 'int64_t'>
+	<var: #rlo type: 'int64_t'>
+	<var: #rhi type: 'int64_t'>
+	| f w hi rlo rhi v |
+	f := frames + i.
+	hi := i + 1 < nframes ifTrue: [((frames + (i + 1)) fp - cstack) asInt64 - 1] ifFalse: [cstackUsed asInt64].
+	rlo := hi.
+	rhi := hi.
+	(jit isOptFrame: f) ifTrue: [
+		rlo := (f fp - cstack) asInt64 + (jit rawBaseOf: f).
+		rhi := (f fp - cstack) asInt64 + (jit rawTopOf: f)].
+	w := (f fp - cstack) asInt64 - 1.
+	[w < hi] whileTrue: [
+		(w < rlo or: [w >= rhi]) ifTrue: [
+			v := cstack at: w.
+			(v = o or: [gc forwardersExist and: [(memory isForwarder: v) and: [(memory follow: v) = o]]]) ifTrue: [^true]].
+		w := w + 1].
+	^false
+!
+isMethodActive: m
+	"m is the method of any active frame or activeCtx."
+	<function>
+	0 to: nframes - 1 do: [:i | (frames + i) method = m ifTrue: [^true]].
+	^nframes = 0 and: [(self isPtr: activeCtx) and: [activeCtx ~= memory nilOop and: [(self rawClass: activeCtx) = memory clsContext and: [(self loadRef: activeCtx at: CTX_METHOD) = m]]]]
+!
+healColdMethod: m
+	"While forwarders exist: replace a forwarded literal Array on m, and a forwarded bytecode ByteArray if m is not currently active in a frame (whose ip points into the old bytes)."
+	<function>
+	| l b |
+	(self isPtr: m) ifFalse: [^self].
+	l := self loadRef: m at: CM_LITERALS.
+	(memory isForwarder: l) ifTrue: [self storeRef: m at: CM_LITERALS put: (memory follow: l)].
+	b := self loadRef: m at: CM_BYTECODES.
+	((memory isForwarder: b) and: [(self isMethodActive: m) not]) ifTrue: [
+		self storeRef: m at: CM_BYTECODES put: (memory follow: b)]
+!
+noteMethodAssets
+	<function>
+	0 to: nframes - 1 do: [:i | gc noteMethodAssets: (frames + i) method].
+	((self isPtr: activeCtx) and: [activeCtx ~= memory nilOop and: [(self rawClass: activeCtx) = memory clsContext]]) ifTrue: [
+		gc noteMethodAssets: (self loadRef: activeCtx at: CTX_METHOD)].
+	0 to: mdCount - 1 do: [:i | gc noteMDAssets: (mdList at: i)]
+!
+method: m usesAsset: o
+	<function>
+	| l b |
+	(self isPtr: m) ifFalse: [^false].
+	l := self loadRef: m at: CM_LITERALS.
+	(l = o or: [gc forwardersExist and: [(memory isForwarder: l) and: [(memory follow: l) = o]]]) ifTrue: [^true].
+	b := self loadRef: m at: CM_BYTECODES.
+	^b = o or: [gc forwardersExist and: [(memory isForwarder: b) and: [(memory follow: b) = o]]]
+!
+usesMethodAsset: o
+	"o is CM_LITERALS or CM_BYTECODES of a method in any active frame or activeCtx."
+	<function>
+	0 to: nframes - 1 do: [:i | (self method: (frames + i) method usesAsset: o) ifTrue: [^true]].
+	((self isPtr: activeCtx) and: [activeCtx ~= memory nilOop and: [(self rawClass: activeCtx) = memory clsContext]]) ifTrue: [
+		(self method: (self loadRef: activeCtx at: CTX_METHOD) usesAsset: o) ifTrue: [^true]].
+	^false
+!
 methodBcs: m
+	"Unfollowed: a forwarder's body keeps its bytes, and pcs are offsets from this one address (frames' ip, the method cache's bcs)."
 	^self bytesOf: (self loadRef: m at: CM_BYTECODES)
+!
+refreshLiterals
+	"becomeForward: may have forwarded a method's literal Array: the frames take their pointers into literals again, and the interpreter reloads its registers when the primitive returns."
+	<function>
+	| f |
+	0 to: nframes - 1 do: [:i |
+		f := frames + i.
+		f lits: (self slotsOf: (self literalsOf: f method))].
+	gc gcEpoch: gc gcEpoch + 1
 !
 beforeGC
 	"Frames hold raw pointers into their methods' bytecodes and literals: offsets while objects move."
@@ -192,7 +268,7 @@ afterGC
 	0 to: nframes - 1 do: [:i |
 		f := frames + i.
 		f ip: (self methodBcs: f method) + f pc.
-		f lits: (self slotsOf: (self loadRef: f method at: CM_LITERALS))]
+		f lits: (self slotsOf: (self literalsOf: f method))]
 !
 frameSize: f
 	"frameSize of a frame's method or block (at least its args and temps)."
@@ -469,7 +545,101 @@ icacheIndexOf: site
 flushMethodCache
 	<function>
 	libc memset: cache value: 0 size: (self sizeof: 'CacheEntry') * CACHE_SIZE.
-	libc memset: icache value: 0 size: (self sizeof: 'CacheEntry') * ICACHE_SIZE
+	libc memset: icache value: 0 size: (self sizeof: 'CacheEntry') * ICACHE_SIZE.
+	cachedMethodCount > 0 ifTrue: [
+		libc memset: cachedMethodSet value: 0 size: 8 * 4096].
+	cachedMethodCount := 0.
+	cachedMethodsOverflow := false
+!
+noteCachedMethod: m
+	<function>
+	| h cur |
+	cachedMethodsOverflow ifTrue: [^self].
+	h := ((m >> 3) bitXor: (m >> 14)) bitAnd: 4095.
+	[(cur := cachedMethodSet at: h) ~= 0] whileTrue: [
+		cur = m ifTrue: [^self].
+		h := (h + 1) bitAnd: 4095].
+	cachedMethodCount >= 2048 ifTrue: [
+		cachedMethodsOverflow := true.
+		^self].
+	cachedMethodSet at: h put: m.
+	cachedMethods at: cachedMethodCount put: m.
+	cachedMethodCount := cachedMethodCount + 1
+!
+cacheUsesAsset: o
+	"o is CM_LITERALS or CM_BYTECODES of a method in cache or icache."
+	<function>
+	| e |
+	cachedMethodsOverflow ifFalse: [
+		0 to: cachedMethodCount - 1 do: [:i |
+			(self method: (cachedMethods at: i) usesAsset: o) ifTrue: [^true]].
+		^false].
+	0 to: CACHE_SIZE - 1 do: [:i |
+		e := cache + i.
+		(e cls ~= 0 and: [self method: e method usesAsset: o]) ifTrue: [^true]].
+	0 to: ICACHE_SIZE - 1 do: [:i |
+		e := icache + i.
+		(e cls ~= 0 and: [self method: e method usesAsset: o]) ifTrue: [^true]].
+	^false
+!
+noteLookedUpMD: md
+	"Record md among MethodDictionaries consulted since the last full invalidation."
+	<function>
+	| h cur |
+	((self isPtr: md) and: [md ~= memory nilOop]) ifFalse: [^self].
+	mdOverflow ifTrue: [^self].
+	h := ((md >> 3) bitXor: (md >> 14)) bitAnd: 4095.
+	[(cur := mdSet at: h) ~= 0] whileTrue: [
+		cur = md ifTrue: [^self].
+		h := (h + 1) bitAnd: 4095].
+	mdCount >= 2048 ifTrue: [
+		mdOverflow := true.
+		^self].
+	mdSet at: h put: md.
+	mdList at: mdCount put: md.
+	mdCount := mdCount + 1.
+	gc noteMDAssets: md
+!
+mdOverflowed
+	^mdOverflow
+!
+clearLookedUpMDs
+	<function>
+	mdCount > 0 ifTrue: [
+		libc memset: mdSet value: 0 size: 8 * 4096].
+	mdCount := 0.
+	mdOverflow := false
+!
+updateLookedUpMDs: isDead
+	<function>
+	<var: #isDead type: 'bool (*)(oop *)'>
+	| n md h |
+	mdCount = 0 ifTrue: [^self].
+	n := 0.
+	0 to: mdCount - 1 do: [:i |
+		(isDead call: mdList + i) ifFalse: [
+			mdList at: n put: (mdList at: i).
+			n := n + 1]].
+	mdCount := n asInt32.
+	libc memset: mdSet value: 0 size: 8 * 4096.
+	0 to: mdCount - 1 do: [:i |
+		md := mdList at: i.
+		h := ((md >> 3) bitXor: (md >> 14)) bitAnd: 4095.
+		[(mdSet at: h) ~= 0] whileTrue: [h := (h + 1) bitAnd: 4095].
+		mdSet at: h put: md]
+!
+usesMethodDictAsset: o
+	"o is MD_KEYS or MD_VALUES of any consulted MethodDictionary."
+	<function>
+	| md k v |
+	mdOverflow ifTrue: [^true].
+	0 to: mdCount - 1 do: [:i |
+		md := mdList at: i.
+		k := self loadRef: md at: MD_KEYS.
+		(k = o or: [gc forwardersExist and: [(memory isForwarder: k) and: [(memory follow: k) = o]]]) ifTrue: [^true].
+		v := self loadRef: md at: MD_VALUES.
+		(v = o or: [gc forwardersExist and: [(memory isForwarder: v) and: [(memory follow: v) = o]]]) ifTrue: [^true]].
+	^false
 !
 flushMethodCacheSelector: aSelector
 	<function>
@@ -489,8 +659,9 @@ lookupMethod: aClass selector: aSelector
 	[(self isPtr: c) and: [c ~= memory nilOop]] whileTrue: [
 		md := self loadRef: c at: BEH_METHODDICT.
 		((self isPtr: md) and: [md ~= memory nilOop]) ifTrue: [
-			keys := self loadRef: md at: MD_KEYS.
-			vals := self loadRef: md at: MD_VALUES.
+			self noteLookedUpMD: md.
+			keys := memory follow: (self loadRef: md at: MD_KEYS).
+			vals := memory follow: (self loadRef: md at: MD_VALUES).
 			cap := self numSlots: keys.
 			(cap ~= 0 and: [(self isPtr: vals) and: [(self numSlots: vals) >= cap]]) ifTrue: [
 				mask := cap - 1.
@@ -517,6 +688,9 @@ fillCache: aClass selector: aSelector
 	| m e p pf bc na nt b n ok qc qv litsOop size |
 	m := self lookupMethod: aClass selector: aSelector.
 	m = 0 ifTrue: [^self null].
+	(self unlikely: gc forwardersExist) ifTrue: [self healColdMethod: m].
+	gc noteMethodAssets: m.
+	self noteCachedMethod: m.
 	e := cache + (self cacheIndexOf: aClass selector: aSelector).
 	e cls: aClass.
 	e sel: aSelector.
@@ -525,11 +699,11 @@ fillCache: aClass selector: aSelector
 	pf := (p ~= 0 and: [p ~= PRIM_ENSURE_MARKER and: [p ~= PRIM_ONDO_MARKER]])
 		ifTrue: [primitives lookup: p]
 		ifFalse: [self null].
-	bc := self loadRef: m at: CM_BYTECODES.
+	bc := self bytecodesOf: m.
 	na := self loadRef: m at: CM_NUMARGS.
 	nt := self loadRef: m at: CM_NUMTEMPS.
-	e bcs: (self bytesOf: bc).
-	e lits: (self slotsOf: (self loadRef: m at: CM_LITERALS)).
+	e bcs: (self methodBcs: m).
+	e lits: (self slotsOf: (self literalsOf: m)).
 	e ntemps: (self intVal: nt) asInt32.
 	e fsize: (self intVal: (self loadRef: m at: CM_FRAMESIZE)) asInt32.
 	e fsize < ((self intVal: na) + e ntemps) ifTrue: [e fsize: ((self intVal: na) + e ntemps) asInt32].
@@ -548,15 +722,16 @@ fillCache: aClass selector: aSelector
 		0 to: n - 1 do: [:k |
 			ok := ok and: [(b at: 4 * k) = k and: [(b at: 4 * k + 1) = 16r85 and: [(b at: 4 * k + 3) = 16r78]]]].
 		ok ifTrue: [
-			0 to: n - 1 do: [:k | e setIvar at: k put: (b at: 4 * k + 2)].
-			e nset: n asUInt8]].
+			(memory isMethodOrMDClass: aClass) ifFalse: [
+				0 to: n - 1 do: [:k | e setIvar at: k put: (b at: 4 * k + 2)].
+				e nset: n asUInt8]]].
 	"^self, ^true / ^false / ^nil / ^0 / ^1, ^literal, ^smallInt: answer it without a frame"
 	qc := false.
 	qv := 0 asUInt64.
 	(p = 0 and: [(self isPtr: bc) and: [(memory formatOf: bc) >= F_BYTES]]) ifTrue: [
 		b := self bytesOf: bc.
 		size := memory byteSize: bc.
-		litsOop := self loadRef: m at: CM_LITERALS.
+		litsOop := self literalsOf: m.
 		(size = 1 and: [(b at: 0) = 16r7A])
 			ifTrue: [qc := true]
 			ifFalse: [
@@ -747,6 +922,12 @@ primResend: aSelector argc: n
 	resendSelector := aSelector.
 	resendArgc := n.
 	primStatus := PS_RESEND
+!
+followSlots: b count: n
+	"While forwarders exist (becomeForward:): replace any forwarder among the receiver and n arguments at b by its target before running a primitive."
+	<function>
+	0 to: n do: [:i |
+		(memory isForwarder: (b at: i)) ifTrue: [b at: i put: (memory follow: (b at: i))]]
 ! !
 
 !Interpreter methodsFor: 'blocks'!
@@ -770,15 +951,17 @@ blockActivate: n fromArray: fromArray
 				self materializeAll.
 				^self blockActivate: (fromArray ifTrue: [0] ifFalse: [count]) fromArray: fromArray].
 			(frames + (nframes - 1)) sp: base asInt32.
-			b at: 0 put: (self loadRef: (self loadRef: cl at: BC_OUTER) at: CTX_RECEIVER).
+			b at: 0 put: (self receiverOfClosure: cl).
 			fromArray ifTrue: [0 to: count - 1 do: [:i | nfp at: i put: (self loadRef: arr at: i)]]]
 		ifFalse: [
-			cstack at: 0 put: (self loadRef: (self loadRef: cl at: BC_OUTER) at: CTX_RECEIVER).
+			cstack at: 0 put: (self receiverOfClosure: cl).
 			0 to: count - 1 do: [:i | cstack at: 1 + i put: (fromArray ifTrue: [self loadRef: arr at: i] ifFalse: [b at: 1 + i])].
 			self ctx: activeCtx setStackp: base.
 			nfp := cstack + 1].
 	outer := self loadRef: cl at: BC_OUTER.
 	m := self loadRef: outer at: CTX_METHOD.
+	(self unlikely: gc forwardersExist) ifTrue: [self healColdMethod: m].
+	gc noteMethodAssets: m.
 	f := frames + nframes.
 	nframes := nframes + 1.
 	f method: m.
@@ -788,10 +971,17 @@ blockActivate: n fromArray: fromArray
 	f fp: nfp.
 	f pc: (self intVal: (self loadRef: cl at: BC_STARTPC)) asInt32.
 	f ip: (self methodBcs: m) + (self intVal: (self loadRef: cl at: BC_STARTPC)).
-	f lits: (self slotsOf: (self loadRef: m at: CM_LITERALS)).
+	f lits: (self slotsOf: (self literalsOf: m)).
 	f sp: (count + ntemps) asInt32.
 	count to: count + ntemps - 1 do: [:i | nfp at: i put: memory nilOop].
 	cstackUsed := (nfp + count + ntemps - cstack) asUInt64
+!
+receiverOfClosure: cl
+	"The receiver of closure cl's activation: its outer Context's (which may hold a forwarder: Contexts are not fixed when an object is forwarded)."
+	| r |
+	r := self loadRef: (self loadRef: cl at: BC_OUTER) at: CTX_RECEIVER.
+	(self unlikely: gc forwardersExist) ifTrue: [r := memory follow: r].
+	^r
 !
 activateBlock: n
 	<function>
@@ -831,6 +1021,7 @@ siteEntry: site class: aClass selector: aSelector
 callPrimitive: fn base: b argc: n
 	"Run primitive fn on the receiver and n arguments at b, the top of the top frame (externalized); answer primStatus."
 	<function>
+	(self unlikely: gc forwardersExist) ifTrue: [self followSlots: b count: n].
 	primNargs := n.
 	primBase := b.
 	primBaseIndex := b - self activeSlots.
@@ -840,6 +1031,7 @@ callPrimitive: fn base: b argc: n
 !
 callLeafPrimitive: fn base: b argc: n
 	"Run the leaf primitive fn on the receiver and n arguments at b, as the interpreter does: nothing externalized; answer primStatus."
+	(self unlikely: gc forwardersExist) ifTrue: [self followSlots: b count: n].
 	primNargs := n.
 	primBase := b.
 	primStatus := PS_NONE.
@@ -850,6 +1042,8 @@ pushFrame: m argc: n code: c ecode: ecode
 	"Activate m as activate does: its receiver and n arguments are the top of the top frame, whose ip the caller set. Answer the new frame, null if the stack is full."
 	<function>
 	| f g nfp ntemps fsize |
+	(self unlikely: gc forwardersExist) ifTrue: [self healColdMethod: m].
+	gc noteMethodAssets: m.
 	f := frames + (nframes - 1).
 	ntemps := self intVal: (self loadRef: m at: CM_NUMTEMPS).
 	fsize := self intVal: (self loadRef: m at: CM_FRAMESIZE).
@@ -866,7 +1060,7 @@ pushFrame: m argc: n code: c ecode: ecode
 	"no machine code position yet (JitBaselineRuntime>>canonicalizeBelow: stops at a frame whose pc and sp are already right: a stale pc must not look right)"
 	g pc: 0.
 	g ip: (self methodBcs: m).
-	g lits: (self slotsOf: (self loadRef: m at: CM_LITERALS)).
+	g lits: (self slotsOf: (self literalsOf: m)).
 	g sp: (n + ntemps) asInt32.
 	n to: n + ntemps - 1 do: [:i | nfp at: i put: memory nilOop].
 	ecode >= 0 ifTrue: [nfp at: n put: (self intOop: ecode)].
@@ -892,6 +1086,7 @@ pushFrameEntry: e argc: n
 	g pc: 0.
 	g ip: e bcs.
 	g lits: e lits.
+	(self unlikely: gc forwardersExist) ifTrue: [g lits: (self slotsOf: (self literalsOf: e method))].
 	g sp: n + ntemps.
 	n to: n + ntemps - 1 do: [:i | nfp at: i put: memory nilOop].
 	nframes := nframes + 1.
@@ -908,8 +1103,11 @@ thawFor: code
 	(nframes = 0 and: [(self isPtr: sender) and: [sender ~= memory nilOop and: [(self rawClass: sender) = memory clsContext and: [self isInt: ((self slotsOf: sender) at: CTX_PC)]]]]) ifFalse: [^self null].
 	n := self intVal: (s at: CTX_STACKP).
 	m := s at: CTX_METHOD.
+	(self unlikely: gc forwardersExist) ifTrue: [self healColdMethod: m].
+	gc noteMethodAssets: m.
 	f := frames + 0.
 	cstack at: 0 put: (s at: CTX_RECEIVER).
+	(self unlikely: gc forwardersExist) ifTrue: [cstack at: 0 put: (memory follow: (cstack at: 0))].
 	libc memcpy: cstack + 1 from: s + CTX_FIXED size: n asUInt64 * 8.
 	f method: m.
 	f closure: (s at: CTX_CLOSURE).
@@ -917,7 +1115,7 @@ thawFor: code
 	f code: code.
 	f fp: cstack + 1.
 	f ip: (self methodBcs: m) + (self intVal: (s at: CTX_PC)).
-	f lits: (self slotsOf: (self loadRef: m at: CM_LITERALS)).
+	f lits: (self slotsOf: (self literalsOf: m)).
 	f sp: n asInt32.
 	s at: CTX_SENDER put: (self intOop: 0).
 	s at: CTX_STACKP put: (self intOop: 0).
@@ -981,7 +1179,7 @@ printActivation: m receiver: r closure: closure on: f
 	<function>
 	| rc mc |
 	closure ~= memory nilOop ifTrue: [libc fputs: '[] in ' to: f].
-	rc := memory classOf: r.
+	rc := memory classOf: (memory follow: r).
 	mc := (self isPtr: m) ifTrue: [self loadRef: m at: CM_CLASS] ifFalse: [memory nilOop].
 	self printClassName: rc on: f.
 	mc ~= rc ifTrue: [
@@ -1081,10 +1279,18 @@ readInt16: p
 
 !Interpreter methodsFor: 'interpreter registers'!
 loadCtx
-	| s m |
+	| s m l b |
 	s := self slotsOf: activeCtx.
 	m := s at: CTX_METHOD.
-	lits := self slotsOf: ((self slotsOf: m) at: CM_LITERALS).
+	(self unlikely: gc forwardersExist) ifTrue: [
+		self storeRef: activeCtx at: CTX_RECEIVER put: (memory follow: (s at: CTX_RECEIVER)).
+		(self isPtr: m) ifTrue: [
+			l := self loadRef: m at: CM_LITERALS.
+			(memory isForwarder: l) ifTrue: [self storeRef: m at: CM_LITERALS put: (memory follow: l)].
+			b := self loadRef: m at: CM_BYTECODES.
+			(memory isForwarder: b) ifTrue: [self storeRef: m at: CM_BYTECODES put: (memory follow: b)]]].
+	gc noteMethodAssets: m.
+	lits := self slotsOf: (self literalsOf: m).
 	fp := s + CTX_FIXED.
 	sp := fp + (self intVal: (s at: CTX_STACKP)) - 1.
 	(self isInt: (s at: CTX_PC)) ifFalse: [self fatal: 'resuming a dead context'].
@@ -1392,7 +1598,8 @@ storeInstVarX
 		sel := memory special: SO_SEL_ATTEMPTTOASSIGN.
 		argc := 2.
 		^self doSend].
-	self storeRef: r at: i put: sp value
+	self storeRef: r at: i put: sp value.
+	(i >= 1 and: [i <= 3 and: [self unlikely: (memory isMethodOrMD: r)]]) ifTrue: [gc noteAsset: sp value]
 !
 storeContextInstVarX
 	"As 0x85, into a receiver that may be a married Context (Context's methods store with this form): its frames are flushed first, as the store may change how it continues."
@@ -1753,11 +1960,17 @@ bitOr
 !
 identical
 	<bytecode: 16rB3>
-	^self boolResult: (sp at: -1) = sp value
+	^self boolResult: (self is: (sp at: -1) identicalTo: sp value)
 !
 notIdentical
 	<bytecode: 16rB4>
-	^self boolResult: (sp at: -1) ~= sp value
+	^self boolResult: (self is: (sp at: -1) identicalTo: sp value) not
+!
+is: a identicalTo: b
+	"==: either may be a forwarder (becomeForward:) of the other."
+	a = b ifTrue: [^true].
+	(self unlikely: gc forwardersExist) ifFalse: [^false].
+	^(memory follow: a) = (memory follow: b)
 !
 bcAt
 	<bytecode: 16rB0>
@@ -1849,6 +2062,7 @@ bcClass
 	<bytecode: 16rBD>
 	| r |
 	r := sp value.
+	(self unlikely: ((r bitAnd: 7) = 0 and: [((self rawClass: r) bitAnd: 7) ~= 0])) ifTrue: [r := memory follow: r].
 	sp value: ((r bitAnd: 7) = 0 ifTrue: [self rawClass: r] ifFalse: [(r bitAnd: 1) ~= 0 ifTrue: [memory clsSmallint] ifFalse: [memory classOf: r]])
 ! !
 
@@ -1921,6 +2135,8 @@ haveEntry: e
 	newMethod := e method.
 	newBcs := e bcs.
 	newLits := e lits.
+	"a cached method's literal Array may have been forwarded since"
+	(self unlikely: gc forwardersExist) ifTrue: [newLits := self slotsOf: (self literalsOf: newMethod)].
 	newTemps := e ntemps.
 	newFsize := e fsize.
 	newEcode := -1.
@@ -1931,6 +2147,7 @@ haveEntry: e
 		^self activate].
 	(e kind bitAnd: K_LEAF) ~= 0 ifTrue: [
 		"no allocation, no GC: the registers stay valid"
+		(self unlikely: gc forwardersExist) ifTrue: [self followSlots: sp - argc count: argc].
 		primNargs := argc.
 		primBase := sp - argc.
 		primStatus := PS_NONE.
@@ -1943,6 +2160,8 @@ haveEntry: e
 		(primErrorCode >= 0 and: [newTemps > 0 and: [((self methodPrim: newMethod) bitAnd: CM_PRIM_ERROR_FLAG) ~= 0]]) ifTrue: [newEcode := primErrorCode].
 		^self activate].
 	(e kind bitAnd: K_CONST) ~= 0 ifTrue: [
+		"(the entry has no primitive: its constant takes that place)"
+		((self unlikely: gc forwardersExist) and: [e lits ~= (self slotsOf: (self literalsOf: e method))]) ifTrue: [^self activate].
 		v := e qconst ~= 0 ifTrue: [e qconst] ifFalse: [sp at: argc negated].
 		sp := sp - argc.
 		sp value: v.
@@ -1969,6 +2188,7 @@ haveEntry: e
 	primStatus := PS_NONE.
 	e prim notNull ifTrue: [
 		self externalize.
+		(self unlikely: gc forwardersExist) ifTrue: [self followSlots: sp - argc count: argc].
 		primNargs := argc.
 		primBase := sp - argc.
 		primBaseIndex := primBase - fp.
@@ -1999,8 +2219,10 @@ haveEntry: e
 				gc gcEpoch ~= epoch ifTrue: [self reload].
 				newMethod := tmpRoots at: 0.
 				tmpRoots at: 0 put: memory nilOop.
+				(self unlikely: gc forwardersExist) ifTrue: [self healColdMethod: newMethod].
+				gc noteMethodAssets: newMethod.
 				newBcs := self methodBcs: newMethod.
-				newLits := self slotsOf: (self loadRef: newMethod at: CM_LITERALS).
+				newLits := self slotsOf: (self literalsOf: newMethod).
 				(primErrorCode >= 0 and: [newTemps > 0 and: [((self methodPrim: newMethod) bitAnd: CM_PRIM_ERROR_FLAG) ~= 0]]) ifTrue: [newEcode := primErrorCode]]].
 	^self activate
 !
@@ -2017,7 +2239,7 @@ activate
 		newMethod := tmpRoots at: 0.
 		tmpRoots at: 0 put: memory nilOop.
 		newBcs := self methodBcs: newMethod.
-		newLits := self slotsOf: (self loadRef: newMethod at: CM_LITERALS).
+		newLits := self slotsOf: (self literalsOf: newMethod).
 		self loadCtx.
 		^self activateFromContext].
 	fr ip: ip.
@@ -2063,6 +2285,11 @@ enterFrame
 sendDoesNotUnderstand
 	<label>
 	| dnu msg args mc isize |
+	(self unlikely: (cls bitAnd: 7) = FWD_TAG) ifTrue: [
+		"the receiver is a forwarder (becomeForward:): send to its target"
+		sp at: argc negated put: (memory follow: (sp at: argc negated)).
+		cls := self receiverClass: (sp at: argc negated).
+		^self doLookup].
 	dnu := memory special: SO_SEL_DNU.
 	sel = dnu ifTrue: [
 		self externalize.
