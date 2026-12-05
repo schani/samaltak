@@ -44,11 +44,15 @@ coalesceCopies
 			inst defs do: [:d | d isVirtual ifTrue: [((defPos at: d id) ifNil: [defPos at: d id put: Set new]) add: pos]].
 			inst uses do: [:u | u isVirtual ifTrue: [((usePos at: u id) ifNil: [usePos at: u id put: Set new]) add: pos]].
 			((op == #mov and: [inst aux == #x]) or: [op == #fmov]) ifTrue: [
-				cands add: {w. inst defs first. inst uses first}].
+				cands add: {w * 4. inst defs first. inst uses first}].
 			op == #parCopy ifTrue: [
-				1 to: inst defs size do: [:i | cands add: {w. inst defs at: i. inst uses at: i}]].
+				1 to: inst defs size do: [:i | cands add: {w * 4. inst defs at: i. inst uses at: i}]].
 			((self isTwoAddress: op) and: [inst defs notEmpty and: [inst uses notEmpty]]) ifTrue: [
-				cands add: {w. inst defs first. inst uses first}]].
+				| tw |
+				tw := (op == #add or: [op == #addImm]) ifTrue: [w] ifFalse: [w * 2].
+				cands add: {tw. inst defs first. inst uses first}.
+				((self isCommutativeTwoAddress: op) and: [inst uses size >= 2]) ifTrue: [
+					cands add: {tw. inst defs first. inst uses at: 2}]]].
 		ends add: pos].
 	byId := Array new: numVRegs.
 	mFn vregs do: [:vr | byId at: vr id put: vr].
@@ -75,18 +79,24 @@ coalesceCopies
 		(rd ~= rs and: [(exact at: rd) notNil and: [(exact at: rs) notNil and: [
 			(self ranges: (exact at: rd) overlap: (exact at: rs)) not and: [
 				(defPos at: rd) isNil or: [(defPos at: rs) isNil or: [((defPos at: rd) includesAny: (defPos at: rs)) not]]]]]]) ifTrue: [
-			| vd vs |
+			| vd vs keepRemat |
 			vd := byId at: rd.
 			vs := byId at: rs.
-			(intervals at: rd) absorb: (intervals at: rs).
-			intervals at: rs put: nil.
-			exact at: rd put: ((exact at: rd) , (exact at: rs) asSortedCollection: [:a :b | a key <= b key]) asArray.
-			exact at: rs put: nil.
-			(defPos at: rs) notNil ifTrue: [
-				defPos at: rd put: (((defPos at: rd) ifNil: [Set new]) addAll: (defPos at: rs); yourself)].
-			parent at: rs + 1 put: rd.
-			vd rematInfo ~= vs rematInfo ifTrue: [vd rematInfo: nil].
-			vd hint isNil ifTrue: [vd hint: vs hint]]].
+			keepRemat := vd rematInfo = vs rematInfo
+				or: [(vd rematInfo isNil or: [(usePos at: rd) isNil or: [(usePos at: rd) size <= 1]])
+					and: [vs rematInfo isNil or: [(usePos at: rs) isNil or: [(usePos at: rs) size <= 1]]]].
+			keepRemat ifTrue: [
+				(intervals at: rd) absorb: (intervals at: rs).
+				intervals at: rs put: nil.
+				exact at: rd put: ((exact at: rd) , (exact at: rs) asSortedCollection: [:a :b | a key <= b key]) asArray.
+				exact at: rs put: nil.
+				(defPos at: rs) notNil ifTrue: [
+					defPos at: rd put: (((defPos at: rd) ifNil: [Set new]) addAll: (defPos at: rs); yourself)].
+				(usePos at: rs) notNil ifTrue: [
+					usePos at: rd put: (((usePos at: rd) ifNil: [Set new]) addAll: (usePos at: rs); yourself)].
+				parent at: rs + 1 put: rd.
+				vd rematInfo ~= vs rematInfo ifTrue: [vd rematInfo: nil].
+				vd hint isNil ifTrue: [vd hint: vs hint]]]].
 	"Rewrite operands, hints and call-crossing lists to the representatives."
 	mFn blocks do: [:blk |
 		blk instructions do: [:inst |
@@ -101,10 +111,32 @@ coalesceCopies
 		callLiveMap at: call put: (((callLiveMap at: call) collect: [:v | byId at: (find value: v id)]) select: [:v |
 			(seen includes: v) ifTrue: [false] ifFalse: [seen add: v. true]])]
 !
+isVReg: id liveInBlock: bi
+	| gid |
+	liveInBits isNil ifTrue: [^false].
+	gid := globalVRegMap at: id.
+	gid = 0 ifTrue: [^false].
+	^(((liveInBits at: bi) at: ((gid - 1) // 30) + 1) bitAnd: (1 bitShift: (gid - 1) \\ 30)) ~= 0
+!
+isVReg: id liveOutBlock: bi
+	| gid |
+	liveOutBits isNil ifTrue: [^false].
+	gid := globalVRegMap at: id.
+	gid = 0 ifTrue: [^false].
+	^(((liveOutBits at: bi) at: ((gid - 1) // 30) + 1) bitAnd: (1 bitShift: (gid - 1) \\ 30)) ~= 0
+!
 exactRangesWithDefs: defPos uses: usePos ends: ends
 	"Live ranges in half steps: a use at p reads at 2p, a def at p writes at 2p + 1, a value live into a block at p starts at 2p - 1, one live out of it at p ends at 2p + 1."
-	| exact starts |
-	starts := blockStarts asSet.
+	| exact startToBlk endToBlk |
+	startToBlk := Dictionary new: blockStarts size * 2.
+	endToBlk := Dictionary new: blockEnds size * 2.
+	1 to: blockStarts size do: [:bi |
+		| s e |
+		s := blockStarts at: bi.
+		e := blockEnds at: bi.
+		s <= e ifTrue: [
+			startToBlk at: s put: bi.
+			endToBlk at: e put: bi]].
 	exact := Array new: numVRegs.
 	1 to: numVRegs do: [:id |
 		| iv pairs defs uses |
@@ -115,12 +147,22 @@ exactRangesWithDefs: defPos uses: usePos ends: ends
 			defs := defPos at: id.
 			uses := usePos at: id.
 			exact at: id put: (pairs collect: [:p |
-				| s e |
+				| s e liveInAtS liveOutAtE startH endH |
 				s := p key.
 				e := p value.
-				"At a block's first instruction the range may also be live in: only a def elsewhere starts it."
-				((defs notNil and: [(defs includes: s) and: [(starts includes: s) not]]) ifTrue: [2 * s + 1] ifFalse: [2 * s - 1])
-					-> (((ends includes: e) or: [uses isNil or: [(uses includes: e) not]]) ifTrue: [2 * e + 1] ifFalse: [2 * e])]) asArray]].
+				liveInAtS := (startToBlk at: s ifAbsent: [nil])
+					ifNil: [false]
+					ifNotNil: [:bi | self isVReg: id liveInBlock: bi].
+				liveOutAtE := (endToBlk at: e ifAbsent: [nil])
+					ifNil: [false]
+					ifNotNil: [:bi | self isVReg: id liveOutBlock: bi].
+				startH := (defs notNil and: [(defs includes: s) and: [liveInAtS not]])
+					ifTrue: [2 * s + 1]
+					ifFalse: [2 * s - 1].
+				endH := (liveOutAtE or: [(defs notNil and: [defs includes: e]) or: [uses isNil or: [(uses includes: e) not]]])
+					ifTrue: [2 * e + 1]
+					ifFalse: [2 * e].
+				startH -> endH]) asArray]].
 	^exact
 !
 coalescePinnedCopies: cands exact: exact defs: defPos uses: usePos
@@ -215,8 +257,14 @@ isColdCallerGPR: r
 scratchGPR
 	^11
 !
+scratchGPR2
+	^10
+!
 scratchFPR
 	^47
+!
+scratchFPR2
+	^46
 !
 keepsFixedDefsAcrossUses
 	^true
@@ -275,10 +323,13 @@ rewriteInst: inst into: out
 	self rewriteGeneralInst: inst into: out
 !
 isTwoAddress: op
-	^#(#add #sub #and #or #xor #imul #addImm #andImm #orImm #xorImm #neg #not
+	^#(#add #sub #and #or #xor #imul #addImm #subImm #andImm #orImm #xorImm #neg #not
 		#shlImm #shrImm #sarImm #rorImm #shlCL #shrCL #sarCL #cmov #rol16
 		#adds #subs #addsImm #subsImm #adcImm #xchg
 		#fadd #fsub #fmul #fdiv #fandM #fxorM #vcmpeq8 #vand #pshufd0 #aluM #faluM) includes: op
+!
+isCommutativeTwoAddress: op
+	^#(#add #and #or #xor #imul #adds #fadd #fmul #vand #vcmpeq8 #cmov) includes: op
 !
 rewriteGeneralInst: inst into: out
 	| gprFree fprFree useMap useScratch newUses newDefs spillStores mem spilledGPRs |
@@ -428,11 +479,11 @@ insertPrologueAndEpilogue
 	pro addAll: entry instructions.
 	entry instructions: pro.
 	mFn blocks do: [:blk |
-		(blk instructions anySatisfy: [:i | i op == #ret]) ifTrue: [
+		(blk instructions anySatisfy: [:i | i op == #ret or: [i op == #tailCall]]) ifTrue: [
 			| out |
 			out := OrderedCollection new: blk instructions size + 8.
 			blk instructions do: [:inst |
-				inst op == #ret ifTrue: [
+				(inst op == #ret or: [inst op == #tailCall]) ifTrue: [
 					fsz > 0 ifTrue: [out add: (LTCMInst op: #adjSP defs: #() uses: #() imm: fsz aux: nil)].
 					saved reverseDo: [:r |
 						out add: (LTCMInst op: #pop defs: {self physGPR: r} uses: #() imm: nil aux: nil)]].

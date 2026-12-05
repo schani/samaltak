@@ -37,10 +37,12 @@ buildObjectFor: anLTCModule functions: encodedFuncs
 
 !LTCElfWriter methodsFor: 'building sections'!
 buildTextLocals: locals globals: globals
-	| off relocs bytes offsets |
+	| off relocs bytes offsets maxAlign |
 	off := 0.
+	maxAlign := 16.
 	offsets := encodedFunctions collect: [:ef |
 		| start |
+		maxAlign := maxAlign max: ef alignment.
 		start := self align: off to: ef alignment.
 		off := start + ef codeBytes size.
 		start].
@@ -54,7 +56,7 @@ buildTextLocals: locals globals: globals
 		(ef isStatic ifTrue: [locals] ifFalse: [globals]) add: {ef name. ef isStatic ifTrue: [0] ifFalse: [1]. 2. 1. base. cb size}.
 		ef relocations do: [:rel |
 			relocs add: {base + (rel at: 1). rel at: 2. self relocationType: (rel at: 3). rel size >= 4 ifTrue: [rel at: 4] ifFalse: [0]}]].
-	^{'.text'. 1. 6. 16. bytes. relocs}
+	^{'.text'. 1. 6. maxAlign. bytes. relocs}
 !
 buildCStringsLocals: locals
 	| s |

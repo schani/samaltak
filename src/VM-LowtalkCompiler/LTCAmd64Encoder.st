@@ -12,18 +12,25 @@ encodeFunction: anLTCMFunction abi: anABI
 
 !LTCAmd64Encoder methodsFor: 'encoding'!
 encodeFunction: anLTCMFunction abi: anABI
-	| code jtData |
+	| code jtData blockAligns fnAlign |
 	mFn := anLTCMFunction.
 	irFn := mFn irFunction.
 	abi := anABI.
 	blocks := mFn blocks.
 	self forwardSpillSlots.
+	self eliminateDeadSpillStores.
+	self foldScratchAndSpills.
 	self threadEmptyBranchBlocks.
 	self placeColdBlocksNearUse.
 	self removeFallthroughBranches.
+	self eliminateRedundantCompares.
+	self eliminateRedundantTests.
 	self computeFlagLiveness.
 	self encodeItems.
-	code := self layoutAndEmit.
+	blockAligns := self computeBlockAlignments.
+	code := self layoutAndEmit: blockAligns.
+	fnAlign := blocks first execCount = 0 ifTrue: [1] ifFalse: [16].
+	blockAligns do: [:a | a > fnAlign ifTrue: [fnAlign := a]].
 	jtData := irFn jumpTables collect: [:jt |
 		{self jumpTableSymbol: jt. jt targetBlocks collect: [:tb | tb codeOffset]}].
 	^(LTCEncodedFunction
@@ -33,7 +40,7 @@ encodeFunction: anLTCMFunction abi: anABI
 		code: code
 		relocations: relocs asArray
 		jumpTables: jtData asArray)
-			alignment: (blocks first execCount = 0 ifTrue: [1] ifFalse: [16]);
+			alignment: fnAlign;
 			yourself
 !
 jumpTableSymbol: jt
@@ -92,7 +99,7 @@ forwardSpillSlots
 					(slotReg keys select: [:k | #(11 47) includes: (slotReg at: k) physReg]) do: [:k | slotReg removeKey: k]].
 				inst defs do: [:d |
 					(slotReg keys select: [:k | (slotReg at: k) physReg = d physReg]) do: [:k | slotReg removeKey: k]].
-				(mem notNil and: [(#(#load #loadX #lea) includes: op) not and: [inst op ~~ #mov]]) ifTrue: [
+				(mem notNil and: [(#(#load #loadX #loadS32 #lea) includes: op) not and: [inst op ~~ #mov]]) ifTrue: [
 					"A write through any memory operand may hit a slot (stores, xchg, read-modify-write)."
 					(mem rspBased and: [mem indexIdx = 0])
 						ifTrue: [slotReg keys do: [:k | ((k first - mem disp) abs < 16) ifTrue: [slotReg removeKey: k]]]
@@ -105,11 +112,160 @@ forwardSpillSlots
 					slotReg at: {mem disp. op == #loadX} put: inst defs first]]].
 		blk instructions: out]
 !
+eliminateDeadSpillStores
+	"Delete stores to spill slots that are never loaded anywhere in the function (typically left dead after forwardSpillSlots)."
+	| spillSlots readSlots |
+	spillSlots := Set new.
+	mFn vregs do: [:vr |
+		vr spillSlot notNil ifTrue: [spillSlots add: vr spillSlot]].
+	spillSlots isEmpty ifTrue: [^self].
+	readSlots := Set new.
+	blocks do: [:blk |
+		blk instructions do: [:inst |
+			| op mem |
+			op := inst op.
+			mem := (inst aux isKindOf: LTCX86Mem) ifTrue: [inst aux] ifFalse: [nil].
+			(mem notNil and: [mem rspBased]) ifTrue: [
+				(op == #lea and: [spillSlots includes: mem disp]) ifTrue: [^self].
+				mem indexIdx ~= 0 ifTrue: [^self].
+				(op ~~ #store and: [op ~~ #storeX and: [op ~~ #storeImm and: [op ~~ #lea]]]) ifTrue: [
+					readSlots add: mem disp]]]].
+	blocks do: [:blk |
+		| out |
+		out := OrderedCollection new: blk instructions size.
+		blk instructions do: [:inst |
+			| op mem dead |
+			op := inst op.
+			dead := false.
+			(op == #store or: [op == #storeX]) ifTrue: [
+				mem := inst aux.
+				(mem rspBased and: [mem indexIdx = 0 and: [(spillSlots includes: mem disp) and: [(readSlots includes: mem disp) not]]]) ifTrue: [
+					dead := true]].
+			dead ifFalse: [out add: inst]].
+		blk instructions: out]
+!
+copyMem: mem type: newType
+	^(LTCX86Mem type: newType)
+		baseIdx: mem baseIdx;
+		indexIdx: mem indexIdx;
+		scale: mem scale;
+		disp: mem disp;
+		sym: mem sym;
+		alloca: mem alloca;
+		rspBased: mem rspBased;
+		yourself
+!
+isScratchDead: sReg in: insts after: idx
+	"Return true iff intra-block scratch register sReg (r10/r11) is not read before being redefined or exiting the block."
+	| j |
+	j := idx + 1.
+	[j <= insts size] whileTrue: [
+		| inst |
+		inst := insts at: j.
+		(inst uses anySatisfy: [:u | u physReg = sReg]) ifTrue: [^false].
+		(inst clobbersCall or: [inst defs anySatisfy: [:d | d physReg = sReg]]) ifTrue: [^true].
+		j := j + 1].
+	^true
+!
+foldScratchAndSpills
+	"Peephole-fold dead r10/r11 scratch moves and spill reloads into memory-operand instructions."
+	blocks do: [:blk |
+		| insts out i n |
+		insts := blk instructions.
+		n := insts size.
+		out := OrderedCollection new: n.
+		i := 1.
+		[i <= n] whileTrue: [
+			| inst1 folded |
+			inst1 := insts at: i.
+			folded := false.
+			(i < n and: [inst1 defs size = 1]) ifTrue: [
+				| s inst2 op1 op2 |
+				s := inst1 defs first physReg.
+				(s = 10 or: [s = 11]) ifTrue: [
+					inst2 := insts at: i + 1.
+					op1 := inst1 op.
+					op2 := inst2 op.
+					"1. Scratch producer into r10/r11 followed immediately by mov dst, r10/r11 -> retarget directly to dst."
+					(op2 == #mov and: [inst2 uses first physReg = s and: [self isScratchDead: s in: insts after: i + 1]]) ifTrue: [
+						| dst |
+						dst := inst2 defs first.
+						(op1 == #load and: [inst1 aux rspBased and: [inst1 aux indexIdx = 0 and: [(LTCType byteSize: inst1 aux type) = 8 and: [inst2 aux == #x or: [inst2 aux == #w]]]]])
+							ifTrue: [
+								inst2 aux == #w ifTrue: [inst1 aux: (self copyMem: inst1 aux type: #u32)].
+								inst1 defs: {dst}.
+								out add: inst1.
+								folded := true]
+							ifFalse: [
+								(inst2 aux == #x and: [#(#lea #leaSym #load #loadS32 #movImm #sext8 #sext16 #sext32 #zext8 #zext16) includes: op1]) ifTrue: [
+									inst1 defs: {dst}.
+									out add: inst1.
+									folded := true]]].
+					"2. Spill reload into r10/r11 followed by cmp/test/sext32/alu using it -> fold memory operand."
+					(folded not and: [op1 == #load and: [(inst1 aux isKindOf: LTCX86Mem) and: [
+						inst1 aux rspBased and: [inst1 aux indexIdx = 0 and: [(LTCType byteSize: inst1 aux type) = 8]]]]]) ifTrue: [
+						| mem |
+						mem := inst1 aux.
+						(op2 == #sext32 and: [inst2 aux == #x and: [inst2 uses first physReg = s and: [
+							inst2 defs first physReg = s or: [self isScratchDead: s in: insts after: i + 1]]]]) ifTrue: [
+							out add: (LTCMInst op: #loadS32 defs: inst2 defs uses: #() imm: nil aux: (self copyMem: mem type: #i32)).
+							folded := true].
+						(folded not and: [self isScratchDead: s in: insts after: i + 1]) ifTrue: [
+							(op2 == #cmp and: [inst2 aux == #x or: [inst2 aux == #w]]) ifTrue: [
+								| u1 u2 ty |
+								u1 := inst2 uses first.
+								u2 := inst2 uses at: 2.
+								ty := inst2 aux == #x ifTrue: [#u64] ifFalse: [#u32].
+								(u2 physReg = s and: [u1 physReg ~= s])
+									ifTrue: [
+										out add: (LTCMInst op: #cmpRM defs: #() uses: {u1} imm: nil aux: (self copyMem: mem type: ty)).
+										folded := true]
+									ifFalse: [
+										(u1 physReg = s and: [u2 physReg ~= s]) ifTrue: [
+											out add: (LTCMInst op: #cmpMR defs: #() uses: {u2} imm: nil aux: (self copyMem: mem type: ty)).
+											folded := true]]].
+							(folded not and: [op2 == #cmpImm and: [(inst2 aux == #x or: [inst2 aux == #w]) and: [inst2 uses first physReg = s]]]) ifTrue: [
+								| ty |
+								ty := inst2 aux == #x ifTrue: [#u64] ifFalse: [#u32].
+								out add: (LTCMInst op: #cmpMI defs: #() uses: #() imm: inst2 imm aux: (self copyMem: mem type: ty)).
+								folded := true].
+							(folded not and: [op2 == #test and: [(inst2 aux == #x or: [inst2 aux == #w]) and: [
+								inst2 uses first physReg = s and: [(inst2 uses at: 2) physReg = s]]]]) ifTrue: [
+								| ty |
+								ty := inst2 aux == #x ifTrue: [#u64] ifFalse: [#u32].
+								out add: (LTCMInst op: #cmpMI defs: #() uses: #() imm: 0 aux: (self copyMem: mem type: ty)).
+								folded := true].
+							(folded not and: [(#(#add #sub #and #or #xor) includes: op2) and: [inst2 aux == #x or: [inst2 aux == #w]]]) ifTrue: [
+								| d u1 u2 ty |
+								d := inst2 defs first.
+								u1 := inst2 uses first.
+								u2 := inst2 uses at: 2.
+								ty := inst2 aux == #x ifTrue: [#u64] ifFalse: [#u32].
+								(d physReg = u1 physReg and: [u2 physReg = s and: [u1 physReg ~= s]])
+									ifTrue: [
+										out add: (LTCMInst op: #aluM defs: {d} uses: {u1} imm: op2 aux: (self copyMem: mem type: ty)).
+										folded := true]
+									ifFalse: [
+										((#(#add #and #or #xor) includes: op2) and: [d physReg = u2 physReg and: [u1 physReg = s and: [u2 physReg ~= s]]]) ifTrue: [
+											out add: (LTCMInst op: #aluM defs: {d} uses: {u2} imm: op2 aux: (self copyMem: mem type: ty)).
+											folded := true]]]]].
+					"3. movImm r10/r11, s32 + store [rsp+off], r10/r11 -> storeImm [rsp+off], s32."
+					(folded not and: [op1 == #movImm and: [op2 == #store and: [
+						inst1 imm isInteger and: [(inst1 imm between: -16r80000000 and: 16r7FFFFFFF) and: [
+						inst2 uses first physReg = s and: [inst2 aux rspBased and: [inst2 aux indexIdx = 0 and: [
+						(LTCType byteSize: inst2 aux type) = 8 and: [self isScratchDead: s in: insts after: i + 1]]]]]]]]]) ifTrue: [
+						out add: (LTCMInst op: #storeImm defs: #() uses: #() imm: inst1 imm aux: (self copyMem: inst2 aux type: #u64)).
+						folded := true]]].
+			folded
+				ifTrue: [i := i + 2]
+				ifFalse: [out add: inst1. i := i + 1]].
+		blk instructions: out]
+!
 endsUnconditionally: blk
 	| op |
 	blk instructions isEmpty ifTrue: [^false].
 	op := blk instructions last op.
-	^op == #b or: [op == #br or: [op == #ret or: [op == #brk]]]
+	^op == #b or: [op == #br or: [op == #ret or: [op == #tailCall or: [op == #brk]]]]
 !
 placeColdBlocksNearUse
 	"Cold blocks sit at the end of the function, so every branch to them and back is a long one. Move each small cold block to the first place after its hot predecessor where the hot path jumps away anyway: the hot path keeps falling through, and the branches become short."
@@ -158,20 +314,38 @@ placeColdBlocksNearUse
 	blocks addAll: result
 !
 removeFallthroughBranches
-	"Drop jumps to the next block; turn 'jcc next; jmp T' into 'jncc T'."
-	1 to: blocks size do: [:bi |
-		| blk insts next |
+	"Drop jumps to the next non-empty block (or empty blocks leading to it); turn 'jcc next; jmp T' into 'jncc T'."
+	blocks size to: 1 by: -1 do: [:bi |
+		| blk insts |
 		blk := blocks at: bi.
-		next := bi < blocks size ifTrue: [blocks at: bi + 1] ifFalse: [nil].
 		insts := blk instructions.
-		(insts notEmpty and: [insts last op == #b and: [insts last aux == next]]) ifTrue: [
+		(insts notEmpty and: [insts last op == #b and: [self isFallthroughTarget: insts last aux afterIndex: bi]]) ifTrue: [
 			insts removeLast].
 		(insts size >= 2 and: [insts last op == #b and: [
-			(insts at: insts size - 1) op == #bcond and: [(insts at: insts size - 1) aux == next]]]) ifTrue: [
+			(insts at: insts size - 1) op == #bcond and: [self isFallthroughTarget: (insts at: insts size - 1) aux afterIndex: bi]]]) ifTrue: [
 			| jmp jcc |
 			jmp := insts removeLast.
 			jcc := insts last.
 			jcc imm: (self invertCond: jcc imm); aux: jmp aux]]
+!
+isFallthroughTarget: target afterIndex: bi
+	| j |
+	j := bi + 1.
+	[j <= blocks size] whileTrue: [
+		| b |
+		b := blocks at: j.
+		b == target ifTrue: [^true].
+		(self isZeroByteBlock: b) ifFalse: [^false].
+		j := j + 1].
+	^false
+!
+isZeroByteBlock: blk
+	^blk instructions allSatisfy: [:inst |
+		| op |
+		op := inst op.
+		op == #keep or: [
+			(op == #mov and: [inst aux == #x and: [(self reg: inst defs first) = (self reg: inst uses first)]]) or: [
+			op == #fmov and: [(self reg: inst defs first) = (self reg: inst uses first)]]]]
 !
 invertCond: cc
 	| pairs |
@@ -189,7 +363,7 @@ readsFlags: inst
 	^op == #bcond or: [op == #setcc or: [op == #cmov or: [op == #adcImm]]]
 !
 writesFlags: inst
-	^(#(#mov #movImm #leaSym #lea #load #loadX #store #storeX #storeImm #fmov #fzero #setcc #cmov
+	^(#(#mov #movImm #leaSym #lea #load #loadX #loadS32 #store #storeX #storeImm #fmov #fzero #setcc #cmov
 		#zext8 #zext16 #sext8 #sext16 #sext32 #movqToX #movqFromX #xchg #push #pop #not #cqo
 		#b #bcond #br #ret #brk #fsqrt #fandM #fxorM #fadd #fsub #fmul #fdiv #cvtsi2f #cvttf2si #cvtf2f #rdtsc #mfence
 		#vcmpeq8 #vand #vmovemask8 #pshufd0 #keep #faluM) includes: inst op) not
@@ -207,6 +381,157 @@ computeFlagLiveness
 !
 flagsLiveAfter: inst
 	^flagsLive includesKey: inst
+!
+flagProducerKind: inst
+	"Answer #full if inst sets ZF/SF/OF=0/CF=0 identically to TEST dst,dst; #zfsf if it sets ZF/SF identically; or nil."
+	| op d |
+	inst defs size = 1 ifFalse: [^nil].
+	op := inst op.
+	d := self reg: inst defs first.
+	(#(#and #or #xor #andImm #orImm #xorImm) includes: op) ifTrue: [
+		^(inst aux == #x or: [inst aux == #w]) ifTrue: [#full] ifFalse: [nil]].
+	(op == #aluM and: [(#(#and #or #xor) includes: inst imm)]) ifTrue: [
+		^(LTCType byteSize: inst aux type) >= 4 ifTrue: [#full] ifFalse: [nil]].
+	(op == #aluM and: [(inst imm == #add or: [inst imm == #sub])]) ifTrue: [
+		^(LTCType byteSize: inst aux type) >= 4 ifTrue: [#zfsf] ifFalse: [nil]].
+	(#(#sub #adds #subs) includes: op) ifTrue: [
+		^(inst aux == #x or: [inst aux == #w]) ifTrue: [#zfsf] ifFalse: [nil]].
+	op == #add ifTrue: [
+		| a b |
+		a := self reg: inst uses first.
+		b := self reg: (inst uses at: 2).
+		^((d = a or: [d = b]) and: [inst aux == #x or: [inst aux == #w]]) ifTrue: [#zfsf] ifFalse: [nil]].
+	(op == #addsImm or: [op == #subsImm or: [op == #subImm]]) ifTrue: [
+		^(inst aux == #x or: [inst aux == #w]) ifTrue: [#zfsf] ifFalse: [nil]].
+	op == #addImm ifTrue: [
+		^((d = (self reg: inst uses first)) and: [inst imm ~= 0 and: [inst aux == #x or: [inst aux == #w]]]) ifTrue: [#zfsf] ifFalse: [nil]].
+	(#(#shlImm #shrImm #sarImm) includes: op) ifTrue: [
+		^(inst imm > 0 and: [inst aux == #x or: [inst aux == #w]]) ifTrue: [#zfsf] ifFalse: [nil]].
+	^nil
+!
+flagProducerWidth: inst
+	inst op == #aluM ifTrue: [^(LTCType byteSize: inst aux type) = 8 ifTrue: [#x] ifFalse: [#w]].
+	^inst aux
+!
+consumersNeedOnlyZFSFIn: insts after: idx
+	"Return true iff every instruction reading flags after idx (before the next flag writer) only inspects ZF or SF."
+	| j |
+	j := idx + 1.
+	[j <= insts size] whileTrue: [
+		| next |
+		next := insts at: j.
+		(self readsFlags: next) ifTrue: [
+			next op == #adcImm ifTrue: [^false].
+			(#(#e #ne #s #ns) includes: next imm) ifFalse: [^false]].
+		(self writesFlags: next) ifTrue: [^true].
+		j := j + 1].
+	^true
+!
+consumersNeedOnlyZFIn: insts after: idx
+	"Return true iff every instruction reading flags after idx (before the next flag writer) only inspects ZF (#e / #ne)."
+	| j |
+	j := idx + 1.
+	[j <= insts size] whileTrue: [
+		| next |
+		next := insts at: j.
+		(self readsFlags: next) ifTrue: [
+			next op == #adcImm ifTrue: [^false].
+			(next imm == #e or: [next imm == #ne]) ifFalse: [^false]].
+		(self writesFlags: next) ifTrue: [^true].
+		j := j + 1].
+	^true
+!
+compareSignatureOf: inst
+	| op |
+	op := inst op.
+	(#(#cmp #test) includes: op) ifTrue: [
+		^{op. inst aux. self reg: inst uses first. self reg: (inst uses at: 2)}].
+	(#(#cmpImm #testImm) includes: op) ifTrue: [
+		^{op. inst aux. self reg: inst uses first. inst imm}].
+	^nil
+!
+trailingCompareOf: blk
+	"If blk ends with a compare/test followed only by branch instructions, answer its signature, else nil."
+	| insts i |
+	insts := blk instructions.
+	i := insts size.
+	[i >= 1 and: [(insts at: i) op == #b or: [(insts at: i) op == #bcond]]] whileTrue: [i := i - 1].
+	i < 1 ifTrue: [^nil].
+	^self compareSignatureOf: (insts at: i)
+!
+eliminateRedundantCompares
+	"Drop a leading compare/test in a single-predecessor block when that predecessor already ended with the identical compare/test."
+	| preds jtTargets |
+	blocks size <= 1 ifTrue: [^self].
+	jtTargets := IdentitySet new.
+	irFn jumpTables do: [:jt | jt targetBlocks do: [:tb | jtTargets add: tb]].
+	preds := IdentityDictionary new: blocks size * 2.
+	1 to: blocks size do: [:bi |
+		| blk |
+		blk := blocks at: bi.
+		blk instructions do: [:inst |
+			((inst op == #b or: [inst op == #bcond]) and: [inst aux isKindOf: LTCMBlock]) ifTrue: [
+				(preds at: inst aux ifAbsentPut: [OrderedCollection new]) add: blk]].
+		((self endsUnconditionally: blk) not and: [bi < blocks size]) ifTrue: [
+			(preds at: (blocks at: bi + 1) ifAbsentPut: [OrderedCollection new]) add: blk]].
+	2 to: blocks size do: [:bi |
+		| blk pList |
+		blk := blocks at: bi.
+		((jtTargets includes: blk) not and: [blk instructions notEmpty]) ifTrue: [
+			pList := preds at: blk ifAbsent: [nil].
+			(pList notNil and: [pList size = 1 and: [pList first ~~ blk]]) ifTrue: [
+				| sig1 sig2 |
+				sig1 := self trailingCompareOf: pList first.
+				sig1 notNil ifTrue: [
+					sig2 := self compareSignatureOf: blk instructions first.
+					sig1 = sig2 ifTrue: [
+						blk instructions removeFirst]]]]]
+!
+eliminateRedundantTests
+	"Remove TEST r, r or CMP r, 0 when an earlier ALU/shift instruction already left matching flags for r."
+	blocks do: [:blk |
+		| insts out lastFlag lastKind lastReg lastWidth |
+		insts := blk instructions.
+		out := OrderedCollection new: insts size.
+		lastFlag := nil.
+		lastKind := nil.
+		lastReg := nil.
+		lastWidth := nil.
+		1 to: insts size do: [:i |
+			| inst op drop isSelfTest |
+			inst := insts at: i.
+			op := inst op.
+			drop := false.
+			isSelfTest := lastFlag notNil and: [
+				(op == #test and: [(self reg: inst uses first) = lastReg and: [(self reg: (inst uses at: 2)) = lastReg]])
+					or: [op == #cmpImm and: [inst imm = 0 and: [(self reg: inst uses first) = lastReg]]]].
+			isSelfTest ifTrue: [
+				inst aux == lastWidth
+					ifTrue: [
+						lastKind == #full
+							ifTrue: [drop := true]
+							ifFalse: [
+								(self consumersNeedOnlyZFSFIn: insts after: i) ifTrue: [drop := true]]]
+					ifFalse: [
+						(lastWidth == #w and: [inst aux == #x]) ifTrue: [
+							(self consumersNeedOnlyZFIn: insts after: i) ifTrue: [drop := true]]]].
+			drop ifFalse: [
+				out add: inst.
+				(self writesFlags: inst)
+					ifTrue: [
+						lastKind := self flagProducerKind: inst.
+						lastKind notNil
+							ifTrue: [
+								lastFlag := inst.
+								lastReg := self reg: inst defs first.
+								lastWidth := self flagProducerWidth: inst]
+							ifFalse: [lastFlag := nil. lastReg := nil. lastWidth := nil]]
+					ifFalse: [
+						(lastFlag notNil and: [
+							(op == #movImm and: [inst imm = 0])
+								or: [inst defs anySatisfy: [:d | (self reg: d) = lastReg]]]) ifTrue: [
+							lastFlag := nil. lastKind := nil. lastReg := nil. lastWidth := nil]]]].
+		blk instructions: out]
 ! !
 
 !LTCAmd64Encoder methodsFor: 'layout'!
@@ -236,13 +561,67 @@ itemSize: item
 	(item at: 1) == #branch ifTrue: [^self branchSize: item].
 	^(item at: 1) size
 !
-layoutAndEmit
-	| changed total out allRelocs |
+computeBlockAlignments
+	"Align genuine hot loop headers and hot jump-table targets to 32 bytes (op-cache window) without putting NOPs on hot fallthrough paths."
+	| aligns blockIdx jtTargets |
+	aligns := Array new: blocks size withAll: 1.
+	blocks size <= 1 ifTrue: [^aligns].
+	blockIdx := IdentityDictionary new: blocks size * 2.
+	blocks doWithIndex: [:blk :bi | blockIdx at: blk put: bi].
+	jtTargets := IdentitySet new.
+	irFn jumpTables do: [:jt | jt targetBlocks do: [:tb | jtTargets add: tb]].
+	blocks doWithIndex: [:blk :bi |
+		bi > 1 ifTrue: [
+			(blk isCold not and: [(blk execCount ifNil: [1]) > 0 and: [jtTargets includes: blk]]) ifTrue: [
+				(self endsUnconditionally: (blocks at: bi - 1)) ifTrue: [
+					aligns at: bi put: 32]]].
+		(blk isCold not and: [(blk execCount ifNil: [1]) > 0]) ifTrue: [
+			blk instructions do: [:inst |
+				((inst op == #b or: [inst op == #bcond]) and: [inst aux isKindOf: LTCMBlock]) ifTrue: [
+					| ti tb prev |
+					ti := blockIdx at: inst aux ifAbsent: [0].
+					(ti > 1 and: [ti <= bi]) ifTrue: [
+						tb := blocks at: ti.
+						(tb isCold not and: [(tb execCount ifNil: [1]) > 0 and: [
+							tb loopDepth > 0 and: [blk loopDepth >= tb loopDepth]]]) ifTrue: [
+							prev := blocks at: ti - 1.
+							((self endsUnconditionally: prev) or: [prev loopDepth < tb loopDepth]) ifTrue: [
+								aligns at: ti put: ((aligns at: ti) max: 32)]]]]]]].
+	^aligns
+!
+emitNopPadding: n into: out
+	| rem nops |
+	n <= 0 ifTrue: [^self].
+	nops := {
+		#[16r90].
+		#[16r66 16r90].
+		#[16r0F 16r1F 16r00].
+		#[16r0F 16r1F 16r40 16r00].
+		#[16r0F 16r1F 16r44 16r00 16r00].
+		#[16r66 16r0F 16r1F 16r44 16r00 16r00].
+		#[16r0F 16r1F 16r80 16r00 16r00 16r00 16r00].
+		#[16r0F 16r1F 16r84 16r00 16r00 16r00 16r00 16r00].
+		#[16r66 16r0F 16r1F 16r84 16r00 16r00 16r00 16r00 16r00]}.
+	rem := n.
+	[rem > 0] whileTrue: [
+		| k |
+		k := rem min: 9.
+		out nextPutAll: (nops at: k).
+		rem := rem - k]
+!
+layoutAndEmit: blockAligns
+	| changed total out allRelocs blockPads |
+	blockPads := Array new: blocks size withAll: 0.
 	changed := true.
 	[changed] whileTrue: [
 		changed := false.
 		total := 0.
 		blocks doWithIndex: [:blk :bi |
+			| a pad |
+			a := blockAligns at: bi.
+			pad := a > 1 ifTrue: [(a - (total \\ a)) \\ a] ifFalse: [0].
+			blockPads at: bi put: pad.
+			total := total + pad.
 			blk codeOffset: total.
 			(items at: bi) do: [:it | total := total + (self itemSize: it)]].
 		blocks doWithIndex: [:blk :bi |
@@ -261,6 +640,7 @@ layoutAndEmit
 	out := WriteStream on: (ByteArray new: total).
 	allRelocs := OrderedCollection new.
 	blocks doWithIndex: [:blk :bi |
+		self emitNopPadding: (blockPads at: bi) into: out.
 		(items at: bi) do: [:it |
 			(it at: 1) == #branch
 				ifTrue: [self emitBranch: it at: out position into: out]
@@ -459,9 +839,17 @@ aluRR: op d: d s: s width: w
 	self rr: {base + 1} reg: s rm: d w: w == #x prefix: (w == #h ifTrue: [16r66] ifFalse: [nil]) byteR: false byteM: false
 !
 aluRI: op d: d imm: imm width: w
-	"op d, imm at width w."
+	"op d, imm at width w (imm may be an integer or {sym. addend} for a non-PIE #abs32s immediate)."
 	| digit |
 	digit := self aluDigit: op.
+	imm isArray ifTrue: [
+		d = 0
+			ifTrue: [
+				self prefix: nil rexW: w == #x r: 0 x: 0 b: 0 force: false.
+				self byte: digit * 8 + 5]
+			ifFalse: [self rr: #(16r81) reg: digit rm: d w: w == #x prefix: nil byteR: false byteM: false].
+		self reloc: #abs32s sym: imm first addend: imm last.
+		^self imm32: 0].
 	w == #b ifTrue: [
 		self rr: #(16r80) reg: digit rm: d w: false prefix: nil byteR: false byteM: true.
 		^self imm8: imm].
@@ -497,10 +885,11 @@ encodeInst: inst
 	op == #leaSym ifTrue: [^self encodeLeaSym: inst].
 	op == #lea ifTrue: [^self encodeLea: inst].
 	(op == #load or: [op == #loadX]) ifTrue: [^self encodeLoad: inst].
+	op == #loadS32 ifTrue: [^self rm: #(16r63) reg: (self reg: inst defs first) mem: (self memSpec: inst aux of: inst) w: true prefix: nil byteR: false trailing: 0].
 	(op == #store or: [op == #storeX]) ifTrue: [^self encodeStore: inst].
 	op == #storeImm ifTrue: [^self encodeStoreImm: inst].
 	(#(#add #sub #and #or #xor #imul #adds #subs) includes: op) ifTrue: [^self encodeBinary: inst].
-	(#(#addImm #andImm #orImm #xorImm #addsImm #subsImm #adcImm) includes: op) ifTrue: [^self encodeBinaryImm: inst].
+	(#(#addImm #subImm #andImm #orImm #xorImm #addsImm #subsImm #adcImm) includes: op) ifTrue: [^self encodeBinaryImm: inst].
 	op == #imulImm ifTrue: [^self encodeImulImm: inst].
 	(op == #neg or: [op == #not]) ifTrue: [^self encodeUnary: inst].
 	(#(#shlImm #shrImm #sarImm #rorImm #shlCL #shrCL #sarCL) includes: op) ifTrue: [^self encodeShift: inst].
@@ -568,6 +957,10 @@ encodeInst: inst
 		^self rr: #(16r0F 16r2E) reg: (self reg: inst uses first) rm: (self reg: (inst uses at: 2)) w: false prefix: (inst aux == #d ifTrue: [16r66] ifFalse: [nil]) byteR: false byteM: false].
 	op == #call ifTrue: [
 		self byte: 16rE8.
+		self reloc: #plt32 sym: inst aux addend: -4.
+		^self imm32: 0].
+	op == #tailCall ifTrue: [
+		self byte: 16rE9.
 		self reloc: #plt32 sym: inst aux addend: -4.
 		^self imm32: 0].
 	op == #callInd ifTrue: [^self rr: #(16rFF) reg: 2 rm: (self reg: inst uses last) w: false].
@@ -712,7 +1105,7 @@ encodeBinary: inst
 			^self movRR: d from: 11 w: true]].
 	(op == #add and: [d ~= a]) ifTrue: [
 		^self lea: d spec: {a. b. 1. 0. nil} w: is64].
-	self movRR: d from: a w: true.
+	d ~= a ifTrue: [self movRR: d from: a w: is64].
 	base == #imul ifTrue: [^self rr: #(16r0F 16rAF) reg: d rm: b w: is64].
 	self aluRR: base d: d s: b width: w
 !
@@ -728,11 +1121,11 @@ encodeBinaryImm: inst
 	(op == #addImm and: [imm = 0]) ifTrue: [^self movRR: d from: a w: w == #x].
 	base := op == #addImm ifTrue: [#add] ifFalse: [
 		op == #addsImm ifTrue: [#add] ifFalse: [
-			op == #subsImm ifTrue: [#sub] ifFalse: [
+			(op == #subsImm or: [op == #subImm]) ifTrue: [#sub] ifFalse: [
 				op == #andImm ifTrue: [#and] ifFalse: [
 					op == #orImm ifTrue: [#or] ifFalse: [
 						op == #xorImm ifTrue: [#xor] ifFalse: [#adc]]]]]].
-	self movRR: d from: a w: true.
+	d ~= a ifTrue: [self movRR: d from: a w: w == #x].
 	self aluRI: base d: d imm: imm width: w
 !
 encodeImulImm: inst
@@ -750,20 +1143,23 @@ encodeImulImm: inst
 			self imm32: imm]
 !
 encodeUnary: inst
-	| d |
+	| d a is64 |
 	d := self reg: inst defs first.
-	self movRR: d from: (self reg: inst uses first) w: true.
-	self rr: #(16rF7) reg: (inst op == #neg ifTrue: [3] ifFalse: [2]) rm: d w: inst aux == #x
+	a := self reg: inst uses first.
+	is64 := inst aux == #x.
+	d ~= a ifTrue: [self movRR: d from: a w: is64].
+	self rr: #(16rF7) reg: (inst op == #neg ifTrue: [3] ifFalse: [2]) rm: d w: is64
 !
 encodeShift: inst
-	| op d digit is64 |
+	| op d a digit is64 |
 	op := inst op.
 	d := self reg: inst defs first.
+	a := self reg: inst uses first.
 	is64 := inst aux == #x.
 	digit := (op == #shlImm or: [op == #shlCL]) ifTrue: [4] ifFalse: [
 		(op == #shrImm or: [op == #shrCL]) ifTrue: [5] ifFalse: [
 			(op == #sarImm or: [op == #sarCL]) ifTrue: [7] ifFalse: [1]]].
-	self movRR: d from: (self reg: inst uses first) w: true.
+	d ~= a ifTrue: [self movRR: d from: a w: is64].
 	(op == #shlCL or: [op == #shrCL or: [op == #sarCL]]) ifTrue: [
 		^self rr: #(16rD3) reg: digit rm: d w: is64].
 	inst imm = 1
@@ -833,7 +1229,7 @@ encodeCmov: inst
 	(d = a and: [d ~= t]) ifTrue: [
 		"d = cc ? d : t, i.e. d = (inverted cc) ? t : d"
 		^self rr: {16r0F. 16r40 + (self condCode: (self invertCond: cc))} reg: d rm: t w: is64].
-	self movRR: d from: t w: true.
+	d ~= t ifTrue: [self movRR: d from: t w: is64].
 	self rr: {16r0F. 16r40 + (self condCode: cc)} reg: d rm: a w: is64
 !
 encodeExtend: inst
@@ -953,6 +1349,10 @@ encodeMemAlu: inst
 	(op == #rmwImm or: [op == #cmpMI or: [op == #testMI]]) ifTrue: [
 		| digit |
 		imm := op == #rmwImm ifTrue: [inst imm at: 2] ifFalse: [inst imm].
+		(op == #cmpMI and: [imm isArray]) ifTrue: [
+			self rm: #(16r81) reg: 7 mem: spec w: w prefix: nil byteR: false trailing: 4.
+			self reloc: #abs32s sym: imm first addend: imm last.
+			^self imm32: 0].
 		op == #testMI
 			ifTrue: [
 				immBytes := sz = 1 ifTrue: [1] ifFalse: [sz = 2 ifTrue: [2] ifFalse: [4]].

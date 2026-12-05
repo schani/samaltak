@@ -184,7 +184,7 @@ clobbersCall: aBoolean
 	clobbersCall := aBoolean
 !
 isBranch
-	^op == #b or: [op == #bcond or: [op == #cbz or: [op == #cbnz or: [op == #tbz or: [op == #tbnz or: [op == #br or: [op == #ret]]]]]]]
+	^op == #b or: [op == #bcond or: [op == #cbz or: [op == #cbnz or: [op == #tbz or: [op == #tbnz or: [op == #br or: [op == #ret or: [op == #tailCall]]]]]]]]
 !
 printOn: aStream
 	aStream nextPutAll: op.
@@ -374,7 +374,7 @@ rebuildCFGEdges
 						(b successors identityIncludes: t) ifFalse: [b successors add: t].
 						(t predecessors identityIncludes: b) ifFalse: [t predecessors add: b]]].
 				hasUncond := true].
-			(op == #ret or: [op == #brk]) ifTrue: [hasUncond := true]].
+			(op == #ret or: [op == #tailCall or: [op == #brk]]) ifTrue: [hasUncond := true]].
 		(hasUncond not and: [fallthrough notNil]) ifTrue: [
 			(b successors identityIncludes: fallthrough) ifFalse: [b successors add: fallthrough].
 			(fallthrough predecessors identityIncludes: b) ifFalse: [fallthrough predecessors add: b]]]
@@ -1948,7 +1948,7 @@ blockEndsUnconditionally: mb
 	| last |
 	mb instructions isEmpty ifTrue: [^false].
 	last := mb instructions last op.
-	^last == #b or: [last == #br or: [last == #ret or: [last == #brk]]]
+	^last == #b or: [last == #br or: [last == #ret or: [last == #tailCall or: [last == #brk]]]]
 !
 placeSplitEdgeBlocks: deferredEdges
 	"Relocate hot critical-edge split blocks from the cold function tail next to their target block (zero extra branch when the predecessor before succMB ends unconditionally)."

@@ -6,7 +6,7 @@ Object subclass: #LTCX86Mem
 LTCX86Mem comment: 'I am an x86-64 memory operand of a Machine IR instruction: [base + index * scale + disp (+ symbol)], RSP-relative for allocas, spill slots and outgoing arguments. Base and index are positions in the instruction''s uses (0: absent), so register allocation rewrites them with the other uses. type is the IR type of the access (its width).'!
 
 LTCArm64Lower subclass: #LTCAmd64Lower
-	instanceVariableNames: 'flagSetters blockEffects emitPoint gbrReg gbrIsBss gbrAnchor gbrAnchorSym'
+	instanceVariableNames: 'flagSetters blockEffects emitPoint gbrReg gbrIsBss gbrAnchor gbrAnchorSym skippableTruncs'
 	classVariableNames: ''
 	package: 'VM-LowtalkCompiler'!
 
@@ -97,7 +97,49 @@ lowerFunction: anLTCFunction module: anLTCModule
 	abi := module abi.
 	irFn := anLTCFunction.
 	self chooseGlobalBase.
+	self markSkippableTruncs.
 	^super lowerFunction: anLTCFunction module: anLTCModule
+!
+markSkippableTruncs
+	"Identify 32-bit trunc instructions whose uses all ignore the upper 32 bits, so mov r32, r32 can be omitted."
+	| cands safeOps |
+	cands := IdentitySet new.
+	irFn blocks do: [:b |
+		b instructions do: [:i |
+			(i op == #trunc and: [i type == #i32 or: [i type == #u32]]) ifTrue: [cands add: i]]].
+	cands isEmpty ifTrue: [skippableTruncs := cands. ^self].
+	safeOps := #(#add #sub #mul #and #or #xor #neg #not #shl #lshr #ashr).
+	irFn blocks do: [:b |
+		b phis do: [:phi |
+			phi operands do: [:o |
+				| r |
+				r := o resolve.
+				(cands includes: r) ifTrue: [cands remove: r]]].
+		b instructions do: [:inst |
+			inst operands do: [:o |
+				| r |
+				r := o resolve.
+				(cands includes: r) ifTrue: [
+					| op ok |
+					op := inst op.
+					ok := (op == #store and: [inst operands size >= 2 and: [(inst operands at: 2) resolve == r and: [(inst operands at: 1) resolve ~~ r]]])
+						or: [(op == #icmp and: [(LTCType byteSize: r type) = 4])
+						or: [((safeOps includes: op) and: [(LTCType byteSize: inst type) = 4])
+						or: [op == #trunc
+						or: [op == #sext and: [r type == #i32]]]]].
+					ok ifFalse: [cands remove: r]]]]].
+	skippableTruncs := cands
+!
+isNaturallyZeroExtended: anIRInst
+	(anIRInst op == #trunc and: [skippableTruncs notNil and: [skippableTruncs includes: anIRInst]]) ifTrue: [^false].
+	^super isNaturallyZeroExtended: anIRInst
+!
+isNaturallySignExtended64: anIRInst
+	| op t |
+	op := anIRInst op.
+	t := anIRInst type.
+	(op == #load or: [op == #atomicLoad]) ifTrue: [^t == #i8 or: [t == #i16]].
+	^op == #sext and: [LTCType is64Bit: t]
 !
 chooseGlobalBase
 	"A function that accesses many module globals lying close together in one section keeps an address among them in a callee-saved register and reaches them as [reg + disp8] (3 bytes shorter than RIP-relative), the way C compilers keep a GOT pointer."
@@ -182,8 +224,8 @@ lowerParamRegisters
 						stackOff := stackOff + 8]]]
 !
 pureMachineOps
-	^#(#mov #movImm #leaSym #leaStack #lea #load #loadX #aluM #faluM
-		#add #sub #and #or #xor #imul #addImm #andImm #orImm #xorImm #imulImm
+	^#(#mov #movImm #leaSym #leaStack #lea #load #loadX #loadS32 #aluM #faluM
+		#add #sub #and #or #xor #imul #addImm #subImm #andImm #orImm #xorImm #imulImm
 		#neg #not #shlImm #shrImm #sarImm #rorImm #shlCL #shrCL #sarCL
 		#setcc #cmov #zext8 #zext16 #sext8 #sext16 #sext32 #tzcnt #rol16
 		#fmov #fzero #fadd #fsub #fmul #fdiv #fsqrt #fandM #fxorM
@@ -291,6 +333,25 @@ materializeIntConst: aVal type: irType
 	vr rematInfo: {#constInt. u. is64}.
 	self emitLoadIntConst: u into: vr is64: is64.
 	^vr
+!
+lowerBlock: irBlock fallthrough: nextIRBlock
+	| insts n i |
+	insts := irBlock instructions.
+	n := insts size.
+	i := 1.
+	[i <= n] whileTrue: [
+		| inst |
+		inst := insts at: i.
+		inst op == #param ifFalse: [
+			(i + 1 = n and: [inst op == #call and: [(insts at: n) op == #ret and: [self canTailCall: inst ret: (insts at: n)]]])
+				ifTrue: [
+					emitPoint := inst.
+					self lowerTailCall: inst.
+					i := n]
+				ifFalse: [
+					(self shouldSkipFused: inst atIndex: i in: insts) ifFalse: [
+						self lowerInst: inst fallthrough: nextIRBlock]]].
+		i := i + 1]
 !
 lowerInst: inst fallthrough: nextIRBlock
 	| op |
@@ -461,6 +522,23 @@ localSymbolOf: irInst
 	op == #jumpTableAddr ifTrue: [^'L_.jt.' , irFn name , '.' , aux id printString].
 	(aux isKindOf: LTCGlobal) ifTrue: [^abi mangleSymbol: aux name].
 	(module isDefinedGlobal: aux) ifTrue: [^abi mangleSymbol: aux].
+	^nil
+!
+localSymAndOffsetOf: irInst
+	"If irInst is a non-PIE local symbol address (or symbol + non-negative 32-bit offset), answer {sym. disp}, else nil."
+	| op |
+	op := irInst op.
+	(op == #globalAddr or: [op == #stringAddr or: [op == #jumpTableAddr]]) ifTrue: [
+		(self localSymbolOf: irInst) ifNotNil: [:sym | ^{sym. 0}].
+		^nil].
+	op == #add ifTrue: [
+		| a b |
+		a := (irInst operands at: 1) resolve.
+		b := (irInst operands at: 2) resolve.
+		(a isConstantInt and: [b isConstantInt not]) ifTrue: [| t | t := a. a := b. b := t].
+		(b isConstantInt and: [(a op == #globalAddr or: [a op == #stringAddr]) and: [
+			b constantValue >= 0 and: [b constantValue < 16r20000000]]]) ifTrue: [
+			(self localSymbolOf: a) ifNotNil: [:sym | ^{sym. b constantValue}]]].
 	^nil
 !
 memFor: ptrIR offset: off type: t uses: usesOC
@@ -690,10 +768,59 @@ lowerAdd: dst a: a b: b width: w
 	| aVR |
 	b isConstantInt ifTrue: [
 		(self immFor: b constantValue width: w) ifNotNil: [:imm |
+			"add(localGlobalAddr, const) -> rematerializable mov r32, sym+const"
+			(w == #x and: [(a op == #globalAddr or: [a op == #stringAddr]) and: [(self fitsS32: b constantValue)]]) ifTrue: [
+				(self localSymbolOf: a) ifNotNil: [:sym |
+					dst rematInfo: {#globalAddr. {sym. b constantValue}. false}.
+					self emit: #leaSym defs: {dst} uses: #() imm: false aux: {sym. b constantValue}.
+					^self]].
+			"add(add(base, idx[*scale]), imm) or add(shl(x, 1), imm) -> single LEA"
+			((self useCountOf: a) = 1 and: [a block == curMBlock irBlock]) ifTrue: [
+				(a op == #shl and: [(a operands at: 2) resolve isConstantInt and: [(a operands at: 2) resolve constantValue = 1]]) ifTrue: [
+					| xVR mem |
+					xVR := self ensureValue: (a operands at: 1).
+					mem := LTCX86Mem type: (w == #x ifTrue: [#i64] ifFalse: [#i32]).
+					mem baseIdx: 1; indexIdx: 2; scale: 1; disp: imm.
+					self emit: #lea defs: {dst} uses: {xVR. xVR} imm: nil aux: mem.
+					^self].
+				a op == #add ifTrue: [
+					| a1 a2 |
+					a1 := (a operands at: 1) resolve.
+					a2 := (a operands at: 2) resolve.
+					(a1 isConstantInt not and: [a2 isConstantInt not]) ifTrue: [
+						| baseVR idxVR sc mem |
+						sc := nil.
+						((self scaleOfIndexTerm: a2) notNil and: [(self useCountOf: a2) = 1])
+							ifTrue: [sc := self scaleOfIndexTerm: a2. baseVR := self ensureValue: a1. idxVR := self ensureValue: (a2 operands at: 1)]
+							ifFalse: [
+								((self scaleOfIndexTerm: a1) notNil and: [(self useCountOf: a1) = 1])
+									ifTrue: [sc := self scaleOfIndexTerm: a1. baseVR := self ensureValue: a2. idxVR := self ensureValue: (a1 operands at: 1)]
+									ifFalse: [sc := 1. baseVR := self ensureValue: a1. idxVR := self ensureValue: a2]].
+						mem := LTCX86Mem type: (w == #x ifTrue: [#i64] ifFalse: [#i32]).
+						mem baseIdx: 1; indexIdx: 2; scale: sc; disp: imm.
+						self emit: #lea defs: {dst} uses: {baseVR. idxVR} imm: nil aux: mem.
+						^self]]].
 			aVR := self ensureValue: a.
 			dst hint isNil ifTrue: [dst hint: aVR].
 			self emit: #addImm defs: {dst} uses: {aVR} imm: imm aux: w.
 			^self]].
+	"add(x, localSym+disp) -> single LEA [x + sym + disp] or [idx*scale + sym + disp]"
+	w == #x ifTrue: [
+		{{a. b}. {b. a}} do: [:pair |
+			(self localSymAndOffsetOf: pair first) ifNotNil: [:symOff |
+				| valSide sc mem |
+				valSide := pair last.
+				valSide isConstantInt ifFalse: [
+					sc := self scaleOfIndexTerm: valSide.
+					(sc notNil and: [(self useCountOf: valSide) = 1 and: [valSide block == curMBlock irBlock]]) ifTrue: [
+						mem := LTCX86Mem type: #i64.
+						mem indexIdx: 1; scale: sc; sym: symOff first; disp: symOff last.
+						self emit: #lea defs: {dst} uses: {self ensureValue: (valSide operands at: 1)} imm: nil aux: mem.
+						^self].
+					mem := LTCX86Mem type: #i64.
+					mem baseIdx: 1; sym: symOff first; disp: symOff last.
+					self emit: #lea defs: {dst} uses: {self ensureValue: valSide} imm: nil aux: mem.
+					^self]]]].
 	"add(a, shl(x, 1..3)) / add(a, mul(x, 2|4|8)) -> LEA [a + x*scale]"
 	{{a. b}. {b. a}} do: [:pair |
 		| base scaled sc |
@@ -744,6 +871,17 @@ lowerSub: dst a: a b: b width: w
 			aVR := self ensureValue: a.
 			dst hint isNil ifTrue: [dst hint: aVR].
 			self emit: #addImm defs: {dst} uses: {aVR} imm: imm aux: w.
+			^self].
+		(self immFor: b constantValue width: w) ifNotNil: [:imm |
+			aVR := self ensureValue: a.
+			dst hint isNil ifTrue: [dst hint: aVR].
+			self emit: #subImm defs: {dst} uses: {aVR} imm: imm aux: w.
+			^self]].
+	(w == #x and: [a isConstantInt not]) ifTrue: [
+		(self localSymAndOffsetOf: b) ifNotNil: [:symOff |
+			aVR := self ensureValue: a.
+			dst hint isNil ifTrue: [dst hint: aVR].
+			self emit: #subImm defs: {dst} uses: {aVR} imm: symOff aux: #x.
 			^self]].
 	(a isConstantInt and: [a constantValue = 0]) ifTrue: [
 		| bVR |
@@ -791,6 +929,14 @@ lowerLogic: op dst: dst a: a b: b width: w type: t
 	b isConstantInt ifTrue: [
 		| c |
 		c := b constantValue bitAnd: (w == #x ifTrue: [16rFFFFFFFFFFFFFFFF] ifFalse: [16rFFFFFFFF]).
+		(op == #or and: [c = 1 and: [a op == #shl and: [(self useCountOf: a) = 1 and: [a block == curMBlock irBlock and: [
+			(a operands at: 2) resolve isConstantInt and: [(a operands at: 2) resolve constantValue = 1]]]]]]) ifTrue: [
+			| xVR mem |
+			xVR := self ensureValue: (a operands at: 1).
+			mem := LTCX86Mem type: (w == #x ifTrue: [#i64] ifFalse: [#i32]).
+			mem baseIdx: 1; indexIdx: 2; scale: 1; disp: 1.
+			self emit: #lea defs: {dst} uses: {xVR. xVR} imm: nil aux: mem.
+			^self].
 		op == #and ifTrue: [
 			c = 16rFF ifTrue: [self emit: #zext8 defs: {dst} uses: {self ensureValue: a} imm: nil aux: #w. ^self].
 			c = 16rFFFF ifTrue: [self emit: #zext16 defs: {dst} uses: {self ensureValue: a} imm: nil aux: #w. ^self].
@@ -999,8 +1145,10 @@ castIsCopy: inst from: srcIR
 	op == #zext ifTrue: [^self isNaturallyZeroExtended: srcIR].
 	op == #sext ifTrue: [
 		^((LTCType is64Bit: dstT) not and: [self isNaturallySignExtended32: srcIR]) or: [
-			(LTCType byteSize: srcT) = 4 and: [(self isNaturallyZeroExtended: srcIR) and: [self isKnownNonNegative32: srcIR]]]].
+			((LTCType is64Bit: dstT) and: [self isNaturallySignExtended64: srcIR]) or: [
+				(LTCType byteSize: srcT) = 4 and: [(self isNaturallyZeroExtended: srcIR) and: [self isKnownNonNegative32: srcIR]]]]].
 	op == #trunc ifTrue: [
+		(skippableTruncs notNil and: [skippableTruncs includes: inst]) ifTrue: [^true].
 		^dstT ~~ #bool and: [(LTCType byteSize: dstT) >= 4 and: [
 			(srcIR op == #and and: [(srcIR operands at: 2) resolve isConstantInt and: [
 				(srcIR operands at: 2) resolve constantValue >= 0 and: [(srcIR operands at: 2) resolve constantValue <= 16rFFFFFFFF]]]) or: [
@@ -1014,6 +1162,27 @@ lowerCast: inst
 	srcIR := inst operands first resolve.
 	srcT := srcIR type.
 	dstT := inst type.
+	"Fuse sext(load u8/i8/u16/i16/u32/i32) (including through a single-use same-width bitcast/trunc) into a single sign-extending load."
+	(op == #sext and: [(LTCType byteSize: srcT) <= 4]) ifTrue: [
+		| cand ld sz |
+		sz := LTCType byteSize: srcT.
+		cand := srcIR.
+		((cand op == #bitcast or: [cand op == #trunc]) and: [
+			(self useCountOf: cand) = 1 and: [(LTCType byteSize: cand operands first resolve type) = sz]]) ifTrue: [
+			cand := cand operands first resolve].
+		((ld := self fusibleLoad: cand) notNil and: [(LTCType byteSize: ld type) = sz]) ifTrue: [
+			| uses mem |
+			dst := self vregFor: inst.
+			uses := OrderedCollection new.
+			mem := self memOfLoad: ld uses: uses.
+			sz = 4
+				ifTrue: [
+					mem type: #i32.
+					self emit: #loadS32 defs: {dst} uses: uses asArray imm: nil aux: mem]
+				ifFalse: [
+					mem type: (sz = 1 ifTrue: [#i8] ifFalse: [#i16]).
+					self emit: #load defs: {dst} uses: uses asArray imm: nil aux: mem].
+			^self]].
 	src := self ensureValue: srcIR.
 	(self castIsCopy: inst from: srcIR) ifTrue: [^self alias: inst to: src from: srcIR].
 	dst := self vregFor: inst.
@@ -1125,8 +1294,9 @@ invertX86Cond: cc
 !
 emitIntCompare: aIR and: bIR
 	"Emit CMP/TEST for aIR ? bIR (sub-word operands compare at their own width, loads used only here as memory operands); answer nothing."
-	| w aVR ld |
+	| w aVR ld symOff |
 	w := self cmpWidthOf: aIR type.
+	symOff := w == #x ifTrue: [self localSymAndOffsetOf: bIR] ifFalse: [nil].
 	(ld := self fusibleLoad: aIR) notNil ifTrue: [
 		| uses mem |
 		uses := OrderedCollection new.
@@ -1135,11 +1305,16 @@ emitIntCompare: aIR and: bIR
 				mem := self memOfLoad: ld uses: uses.
 				self emit: #cmpMI defs: #() uses: uses asArray imm: (self immFor: bIR constantValue width: w) aux: mem]
 			ifFalse: [
-				uses add: (self ensureValue: bIR).
-				mem := self memOfLoad: ld uses: uses.
-				self emit: #cmpMR defs: #() uses: uses asArray imm: nil aux: mem].
+				symOff notNil
+					ifTrue: [
+						mem := self memOfLoad: ld uses: uses.
+						self emit: #cmpMI defs: #() uses: uses asArray imm: symOff aux: mem]
+					ifFalse: [
+						uses add: (self ensureValue: bIR).
+						mem := self memOfLoad: ld uses: uses.
+						self emit: #cmpMR defs: #() uses: uses asArray imm: nil aux: mem]].
 		^self].
-	(bIR isConstantInt not and: [(ld := self fusibleLoad: bIR) notNil]) ifTrue: [
+	(bIR isConstantInt not and: [symOff isNil and: [(ld := self fusibleLoad: bIR) notNil]]) ifTrue: [
 		| uses mem |
 		uses := OrderedCollection with: (self ensureValue: aIR).
 		mem := self memOfLoad: ld uses: uses.
@@ -1150,6 +1325,9 @@ emitIntCompare: aIR and: bIR
 		(self immFor: bIR constantValue width: w) ifNotNil: [:imm |
 			self emit: #cmpImm defs: #() uses: {aVR} imm: imm aux: w.
 			^self]].
+	symOff notNil ifTrue: [
+		self emit: #cmpImm defs: #() uses: {aVR} imm: symOff aux: #x.
+		^self].
 	self emit: #cmp defs: #() uses: {aVR. self ensureValue: bIR} imm: nil aux: w
 !
 emitFloatCompare: cond a: aIR b: bIR
@@ -1202,6 +1380,18 @@ emitCompareFor: icmpInst
 					ifTrue: [
 						| mv |
 						mv := m constantValue bitAnd: (w == #x ifTrue: [16rFFFFFFFFFFFFFFFF] ifFalse: [16rFFFFFFFF]).
+						(mv = 1 and: [(x op == #lshr or: [x op == #ashr]) and: [(self useCountOf: x) = 1 and: [(x operands at: 2) resolve isConstantInt]]]) ifTrue: [
+							| sh srcX bits |
+							sh := (x operands at: 2) resolve constantValue.
+							srcX := (x operands at: 1) resolve.
+							bits := (LTCType byteSize: srcX type) * 8.
+							(sh >= 0 and: [sh < bits]) ifTrue: [
+								sh < 31 ifTrue: [
+									self emit: #testImm defs: #() uses: {self ensureValue: srcX} imm: (1 bitShift: sh) aux: #w.
+									^cond == #eq ifTrue: [#e] ifFalse: [#ne]].
+								(bits = 64 and: [sh < 64]) ifTrue: [
+									self emit: #bt defs: #() uses: {self ensureValue: srcX} imm: sh aux: #x.
+									^cond == #eq ifTrue: [#ae] ifFalse: [#b]]]].
 						(w == #x and: [mv > 16r7FFFFFFF and: [(mv bitAnd: mv - 1) = 0]]) ifTrue: [
 							self emit: #bt defs: #() uses: {self ensureValue: x} imm: mv highBit - 1 aux: #x.
 							^cond == #eq ifTrue: [#ae] ifFalse: [#b]].
@@ -1225,7 +1415,8 @@ emitCompareFor: icmpInst
 						self emit: #test defs: #() uses: {self ensureValue: x. self ensureValue: m} imm: nil aux: w.
 						^cond == #eq ifTrue: [#e] ifFalse: [#ne]]].
 			^self emitTestZero: a width: w cond: cond]].
-	(a isConstantInt and: [b isConstantInt not]) ifTrue: [
+	((a isConstantInt and: [b isConstantInt not]) or: [
+		w == #x and: [b isConstantInt not and: [(self localSymAndOffsetOf: b) isNil and: [(self localSymAndOffsetOf: a) notNil]]]]) ifTrue: [
 		self emitIntCompare: b and: a.
 		^self x86IntCond: (self swapIRCond: cond)].
 	self emitIntCompare: a and: b.
@@ -1326,13 +1517,41 @@ lowerDiv128: inst
 ! !
 
 !LTCAmd64Lower methodsFor: 'lowering calls'!
+canTailCall: callInst ret: retInst
+	| aux isVar argTypes ngrn nsrn |
+	irFn allocas isEmpty ifFalse: [^false].
+	irFn pinnedRegs isEmpty ifFalse: [^false].
+	aux := callInst aux.
+	isVar := aux at: 2.
+	isVar ifTrue: [^false].
+	retInst operands isEmpty
+		ifFalse: [
+			(retInst operands size = 1 and: [retInst operands first resolve == callInst]) ifFalse: [^false]].
+	argTypes := aux at: 4.
+	ngrn := 0.
+	nsrn := 0.
+	argTypes do: [:at |
+		(LTCType isFloat: at)
+			ifTrue: [nsrn := nsrn + 1]
+			ifFalse: [ngrn := ngrn + 1]].
+	^ngrn <= 6 and: [nsrn <= 8]
+!
+lowerTailCall: inst
+	| aux calleeName |
+	aux := inst aux.
+	calleeName := aux at: 1.
+	self lowerCallCommon: inst argStart: 1 argTypes: (aux at: 4) isVariadic: false fixedCount: (aux at: 3) target: (abi mangleSymbol: calleeName) isIndirect: false isTail: true
+!
 lowerDirectCall: inst
 	| aux calleeName |
 	aux := inst aux.
 	calleeName := aux at: 1.
-	self lowerCallCommon: inst argStart: 1 argTypes: (aux at: 4) isVariadic: (aux at: 2) fixedCount: (aux at: 3) target: (abi mangleSymbol: calleeName) isIndirect: false
+	self lowerCallCommon: inst argStart: 1 argTypes: (aux at: 4) isVariadic: (aux at: 2) fixedCount: (aux at: 3) target: (abi mangleSymbol: calleeName) isIndirect: false isTail: false
 !
 lowerCallCommon: inst argStart: startIdx argTypes: argTypes isVariadic: isVar fixedCount: fixedCount target: target isIndirect: isIndirect
+	^self lowerCallCommon: inst argStart: startIdx argTypes: argTypes isVariadic: isVar fixedCount: fixedCount target: target isIndirect: isIndirect isTail: false
+!
+lowerCallCommon: inst argStart: startIdx argTypes: argTypes isVariadic: isVar fixedCount: fixedCount target: target isIndirect: isIndirect isTail: isTail
 	| argVRs ngrn nsrn stackOff regMoves stackStores callUses callDefs retT argRegs callInst |
 	argRegs := self class argGPRs.
 	"1. Evaluate all arguments first (sub-word integers extended to 32 bits, as C callers do)."
@@ -1404,6 +1623,9 @@ lowerCallCommon: inst argStart: startIdx argTypes: argTypes isVariadic: isVar fi
 	isVar ifTrue: [
 		self emit: #movImm defs: {self gpr: 0} uses: #() imm: nsrn aux: #w.
 		callUses add: (self gpr: 0)].
+	isTail ifTrue: [
+		self emit: #tailCall defs: #() uses: callUses asArray imm: (module isDefinedFunction: (inst aux at: 1)) not aux: target.
+		^self].
 	"5. The call."
 	retT := inst type.
 	callDefs := retT == #void

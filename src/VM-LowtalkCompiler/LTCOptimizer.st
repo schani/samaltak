@@ -1,5 +1,5 @@
 Object subclass: #LTCOptimizer
-	instanceVariableNames: 'module nonEscapingGlobals'
+	instanceVariableNames: 'module nonEscapingGlobals modifiedGlobalsByFunc'
 	classVariableNames: ''
 	package: 'VM-LowtalkCompiler'!
 
@@ -17,6 +17,7 @@ optimize: anLTCModule profileMeta: metaPath defaultRaw: rawPath
 optimizeModule: anLTCModule
 	module := anLTCModule.
 	nonEscapingGlobals := Set new.
+	modifiedGlobalsByFunc := nil.
 	"Pass 1: quick local simplification + DCE on all functions so size estimates and PGO block indices match."
 	module functions do: [:fn |
 		self simplifyFunction: fn].
@@ -29,6 +30,8 @@ optimizeModule: anLTCModule
 	self inlineSmallFunctions.
 	"Pass 2.5: drop static functions that became unreachable after inlining."
 	self eliminateDeadFunctions.
+	"Compute interprocedural modified non-escaping globals for LICM across calls."
+	modifiedGlobalsByFunc := self computeModifiedGlobalsByFunc.
 	"Pass 3: full optimization pipeline on every remaining function."
 	module functions do: [:fn |
 		self optimizeFunction: fn].
@@ -39,6 +42,7 @@ optimizeModule: anLTCModule
 optimizeModuleForProfileGen: anLTCModule metaFile: metaPath defaultRawPath: rawPath
 	module := anLTCModule.
 	nonEscapingGlobals := Set new.
+	modifiedGlobalsByFunc := nil.
 	"Pass 1: identical to normal/PGO-use Pass 1 so block indices match 1:1."
 	module functions do: [:fn |
 		self simplifyFunction: fn].
@@ -71,14 +75,19 @@ optimizeFunction: fn
 	self hoistLoopInvariants: fn.
 	self dominatorGVN: fn.
 	self propagateBranchConditions: fn.
+	self simplifyAlgebraAndKnownBits: fn.
 	self simplifyInstructions: fn.
 	self localForwarding: fn.
 	self deadCodeElimination: fn.
 	self cleanupCFG: fn.
+	(self combineRangeChecks: fn) ifTrue: [
+		self cleanupCFG: fn].
+	self simplifyAlgebraAndKnownBits: fn.
 	self simplifyInstructions: fn.
 	self deadCodeElimination: fn.
 	self recognizeWordFillLoops: fn.
 	self mergeIdenticalColdBlocks: fn.
+	self sinkPinnedWrites: fn.
 	self computeDominators: fn.
 	self computeLoopDepths: fn.
 	self orderBlocksHotCold: fn
@@ -1631,6 +1640,98 @@ applyKnownFactsIn: b knownConds: knownConds knownBools: knownBools knownConsts: 
 ! !
 
 !LTCOptimizer methodsFor: 'LICM'!
+isNonCallbackExtern: name
+	"Standard C/POSIX functions that never invoke user callbacks and therefore cannot observe or mutate non-escaping module globals."
+	^#('memcpy' 'memmove' 'memset' 'memcmp' 'strlen' 'strcmp' 'strncmp' 'strchr' 'strrchr'
+	   'malloc' 'calloc' 'realloc' 'free' 'mmap' 'munmap' 'mprotect'
+	   'fprintf' 'printf' 'snprintf' 'fputs' 'fwrite' 'fflush' 'puts' 'perror'
+	   'abort' 'exit' '_exit' 'clock_gettime' 'gettimeofday' 'nanosleep' 'usleep'
+	   'read' 'write' 'open' 'close' 'fstat' 'stat' 'lseek'
+	   'floor' 'ceil' 'round' 'trunc' 'truncf' 'sqrt' 'sin' 'cos' 'tan'
+	   'asin' 'acos' 'atan' 'atan2' 'exp' 'log' 'log10' 'pow' 'fmod' 'ldexp' 'frexp') includes: name
+!
+computeModifiedGlobalsByFunc
+	"Compute a fixed-point map from function name to either #all (may write any non-escaping global) or a Set of non-escaping global names it may directly or transitively store."
+	| modMap callees defined changed |
+	nonEscapingGlobals isEmpty ifTrue: [^Dictionary new].
+	modMap := Dictionary new: module functions size * 2.
+	callees := Dictionary new: module functions size * 2.
+	defined := Set new: module functions size * 2.
+	module functions do: [:fn | defined add: fn name].
+	module functions do: [:fn |
+		| writes calls unknown |
+		writes := Set new.
+		calls := Set new.
+		unknown := false.
+		fn blocks do: [:b |
+			(b terminator notNil and: [b terminator op == #unreachable]) ifFalse: [
+				b instructions do: [:inst |
+					inst replacement isNil ifTrue: [
+						| op |
+						op := inst op.
+						op == #store ifTrue: [
+							| base |
+							base := inst operands first resolve.
+							(base op == #globalAddr and: [nonEscapingGlobals includes: base aux]) ifTrue: [
+								writes add: base aux]].
+						(op == #call and: [(inst aux at: 6) ~~ true]) ifTrue: [
+							| target |
+							target := inst aux at: 1.
+							(defined includes: target)
+								ifTrue: [calls add: target]
+								ifFalse: [(self isNonCallbackExtern: target) ifFalse: [unknown := true]]].
+						((op == #callIndirect and: [(inst aux at: 2) ~~ true]) or: [
+							#(#atomicStore #atomicXchg #memBarrier) includes: op]) ifTrue: [
+							unknown := true]]]]].
+		modMap at: fn name put: (unknown ifTrue: [#all] ifFalse: [writes]).
+		callees at: fn name put: calls].
+	changed := true.
+	[changed] whileTrue: [
+		changed := false.
+		module functions do: [:fn |
+			| cur |
+			cur := modMap at: fn name.
+			cur ~~ #all ifTrue: [
+				(callees at: fn name) do: [:calleeName |
+					cur ~~ #all ifTrue: [
+						| cm |
+						cm := modMap at: calleeName ifAbsent: [#all].
+						cm == #all
+							ifTrue: [
+								modMap at: fn name put: #all.
+								cur := #all.
+								changed := true]
+							ifFalse: [
+								cm do: [:g |
+									(cur includes: g) ifFalse: [
+										cur add: g.
+										changed := true]]]]]]]].
+	^modMap
+!
+computeDomDerefsFor: preheader
+	"Return IdentityDictionary mapping base pointer IR inst -> {minOff. maxEnd} for loads/stores dominating preheader."
+	| derefs cur |
+	derefs := IdentityDictionary new.
+	cur := preheader.
+	[cur notNil] whileTrue: [
+		cur instructions do: [:inst |
+			inst replacement isNil ifTrue: [
+				| op |
+				op := inst op.
+				(op == #load or: [op == #store]) ifTrue: [
+					| base off sz entry |
+					base := inst operands first resolve.
+					off := inst aux ifNil: [0].
+					off >= 0 ifTrue: [
+						sz := op == #load
+							ifTrue: [LTCType byteSize: inst type]
+							ifFalse: [LTCType byteSize: (inst operands at: 2) resolve type].
+						entry := derefs at: base ifAbsentPut: [{off. off + sz}].
+						off < (entry at: 1) ifTrue: [entry at: 1 put: off].
+						(off + sz) > (entry at: 2) ifTrue: [entry at: 2 put: off + sz]]]]].
+		cur := cur idom == cur ifTrue: [nil] ifFalse: [cur idom]].
+	^derefs
+!
 hoistLoopInvariants: fn
 	"Hoist safe loop-invariant pure instructions out of natural loops into a single dedicated preheader."
 	| loopBodies loopOrder |
@@ -1653,26 +1754,47 @@ hoistLoopInvariants: fn
 								body add: p.
 								work add: p]]]]]]].
 	loopOrder do: [:hdr |
-		| body orderedBody outsidePreds preheader loopHasCall writtenGlobals changed |
+		| body orderedBody outsidePreds preheader loopHasAnyCall loopHasUnknownCall loopHasStore hdrHasCall writtenGlobals domDerefs changed |
 		body := loopBodies at: hdr.
 		outsidePreds := hdr predecessors reject: [:p | body includes: p].
 		(outsidePreds size = 1 and: [outsidePreds first successors size = 1]) ifTrue: [
 			preheader := outsidePreds first.
 			orderedBody := fn blocks select: [:b | body includes: b].
-			loopHasCall := false.
+			loopHasAnyCall := false.
+			loopHasUnknownCall := false.
+			loopHasStore := false.
+			hdrHasCall := self blockHasCall: hdr.
 			writtenGlobals := Set new.
 			orderedBody do: [:b |
 				b instructions do: [:inst |
 					inst replacement isNil ifTrue: [
 						| op |
 						op := inst op.
-						(#(#call #callIndirect #atomicStore #atomicXchg #memBarrier #memcpy #memsetZero #fillWords) includes: op) ifTrue: [
-							loopHasCall := true].
+						op == #call ifTrue: [
+							| cm |
+							loopHasAnyCall := true.
+							loopHasStore := true.
+							cm := modifiedGlobalsByFunc notNil
+								ifTrue: [modifiedGlobalsByFunc at: (inst aux at: 1) ifAbsent: [#all]]
+								ifFalse: [#all].
+							cm == #all
+								ifTrue: [loopHasUnknownCall := true]
+								ifFalse: [writtenGlobals addAll: cm]].
+						(#(#callIndirect #atomicStore #atomicXchg #memBarrier) includes: op) ifTrue: [
+							loopHasAnyCall := true.
+							loopHasUnknownCall := true.
+							loopHasStore := true].
+						(#(#memcpy #memsetZero #fillWords) includes: op) ifTrue: [
+							loopHasStore := true].
 						op == #store ifTrue: [
 							| base |
+							loopHasStore := true.
 							base := inst operands first resolve.
 							(base op == #globalAddr and: [nonEscapingGlobals includes: base aux]) ifTrue: [
 								writtenGlobals add: base aux]]]]].
+			domDerefs := (loopHasStore not and: [loopHasAnyCall not and: [body size <= 24]])
+				ifTrue: [self computeDomDerefsFor: preheader]
+				ifFalse: [nil].
 			changed := true.
 			[changed] whileTrue: [
 				changed := false.
@@ -1680,7 +1802,7 @@ hoistLoopInvariants: fn
 					| kept |
 					kept := OrderedCollection new: b instructions size.
 					b instructions do: [:inst |
-						(inst replacement isNil and: [(self isLICMSafe: inst loopSize: body size loopHasCall: loopHasCall writtenGlobals: writtenGlobals) and: [
+						(inst replacement isNil and: [(self isLICMSafe: inst loopSize: body size hasAnyCall: loopHasAnyCall hasUnknownCall: loopHasUnknownCall hasStore: loopHasStore hdrHasCall: hdrHasCall writtenGlobals: writtenGlobals domDerefs: domDerefs) and: [
 							inst operands allSatisfy: [:o |
 								| r ob |
 								r := o resolve.
@@ -1693,19 +1815,30 @@ hoistLoopInvariants: fn
 							ifFalse: [kept add: inst]].
 					b instructions: kept]]]]
 !
-isLICMSafe: inst loopSize: bodySize loopHasCall: loopHasCall writtenGlobals: writtenGlobals
-	"Only hoist non-trapping pure instructions (or loads of non-escaping globals not written in a call-free tight loop)."
+isLICMSafe: inst loopSize: bodySize hasAnyCall: loopHasAnyCall hasUnknownCall: loopHasUnknownCall hasStore: loopHasStore hdrHasCall: hdrHasCall writtenGlobals: writtenGlobals domDerefs: domDerefs
+	"Hoist non-trapping pure instructions, unmodified non-escaping global loads (even across non-modifying conditional calls), and trap-safe invariant loads in store-free call-free loops."
 	| op |
 	op := inst op.
 	op == #load ifTrue: [
 		| base off |
-		(loopHasCall or: [bodySize > 16]) ifTrue: [^false].
 		off := inst aux ifNil: [0].
-		off = 0 ifFalse: [^false].
 		base := inst operands first resolve.
-		^(base op == #globalAddr and: [(nonEscapingGlobals includes: base aux) and: [(writtenGlobals includes: base aux) not]])].
-	(#(#globalAddr #stringAddr #allocaAddr #funcAddr #jumpTableAddr) includes: op) ifTrue: [
-		^loopHasCall not and: [bodySize <= 16]].
+		(off = 0 and: [base op == #globalAddr and: [(nonEscapingGlobals includes: base aux) and: [(writtenGlobals includes: base aux) not]]]) ifTrue: [
+			^loopHasUnknownCall not and: [bodySize <= 48 and: [loopHasAnyCall not or: [hdrHasCall not]]]].
+		(loopHasStore not and: [loopHasAnyCall not and: [bodySize <= 24 and: [off >= 0]]]) ifTrue: [
+			base op == #allocaAddr ifTrue: [^true].
+			domDerefs notNil ifTrue: [
+				(domDerefs at: base ifAbsent: [nil]) ifNotNil: [:entry |
+					| sz |
+					sz := LTCType byteSize: inst type.
+					^(off >= (entry at: 1) and: [(off + sz) <= (entry at: 2) and: [((entry at: 2) - (entry at: 1)) <= 4096]])]]].
+		^false].
+	op == #globalAddr ifTrue: [
+		(nonEscapingGlobals includes: inst aux) ifTrue: [
+			^loopHasUnknownCall not and: [bodySize <= 48 and: [loopHasAnyCall not or: [hdrHasCall not]]]].
+		^loopHasAnyCall not and: [bodySize <= 16]].
+	(#(#stringAddr #allocaAddr #funcAddr #jumpTableAddr) includes: op) ifTrue: [
+		^loopHasAnyCall not and: [bodySize <= 16]].
 	^#(#add #sub #mul #and #or #xor #shl #lshr #ashr #neg #not
 	   #zext #sext #trunc #bitcast #sitofp #uitofp #fpext #fptrunc
 	   #fadd #fsub #fmul #fneg #fabs #icmp #fcmp) includes: op
@@ -2159,4 +2292,359 @@ tryRewriteWordFillLoop: hdr in: fn
 			ephi operands: (ephi operands copyWith: (ephi operands at: foundIdx)).
 			ephi aux: (ephi aux copyWith: body)]].
 	^true
+! !
+
+!LTCOptimizer methodsFor: 'pinned register scheduling'!
+isPinnedWriteSinkBarrier: inst forReg: reg
+	| op |
+	inst isTerminator ifTrue: [^true].
+	op := inst op.
+	(#(#call #callIndirect #fillWords #memcpy #memmove #memset #fence #trap #atomicRmw #atomicCas) includes: op) ifTrue: [^true].
+	^(op == #readPinned or: [op == #writePinned]) and: [inst aux = reg]
+!
+sinkPinnedWrites: fn
+	"Sink writePinned(reg, newVal) (and pure newVal computations when safe) past later same-block uses of readPinned(reg) so the old and new values do not overlap and coalesce into the pinned register."
+	| pureOps |
+	fn pinnedRegs isEmpty ifTrue: [^self].
+	pureOps := #(#add #sub #and #or #xor #shl #lshr #ashr #mul #constInt #copy #sext #zext #trunc).
+	fn blocks do: [:blk |
+		| insts wpIdx |
+		insts := blk instructions.
+		wpIdx := insts size - 1.
+		[wpIdx >= 1] whileTrue: [
+			| wp |
+			wp := insts at: wpIdx.
+			wp op == #writePinned ifTrue: [
+				| reg newVal k lastOldUse |
+				reg := wp aux.
+				newVal := wp operands first resolve.
+				lastOldUse := nil.
+				k := wpIdx + 1.
+				[k < insts size and: [(self isPinnedWriteSinkBarrier: (insts at: k) forReg: reg) not]] whileTrue: [
+					| cur |
+					cur := insts at: k.
+					(cur operands anySatisfy: [:o |
+						| r |
+						r := o resolve.
+						r op == #readPinned and: [r aux = reg]]) ifTrue: [
+						lastOldUse := k].
+					k := k + 1].
+				lastOldUse notNil ifTrue: [
+					| valIdx moveVal |
+					moveVal := false.
+					valIdx := nil.
+					(newVal block == blk and: [pureOps includes: newVal op]) ifTrue: [
+						1 to: wpIdx - 1 do: [:j | (insts at: j) == newVal ifTrue: [valIdx := j]].
+						valIdx notNil ifTrue: [
+							| ok |
+							ok := true.
+							valIdx + 1 to: lastOldUse do: [:j |
+								| mid |
+								mid := insts at: j.
+								mid ~~ wp ifTrue: [
+									(mid operands anySatisfy: [:o | o resolve == newVal]) ifTrue: [ok := false]].
+								(mid op == #writePinned and: [mid aux ~= reg]) ifTrue: [
+									(newVal operands anySatisfy: [:o |
+										| r |
+										r := o resolve.
+										r op == #readPinned and: [r aux = mid aux]]) ifTrue: [ok := false]]].
+							moveVal := ok]].
+					moveVal
+						ifTrue: [
+							insts removeAt: wpIdx.
+							insts removeAt: valIdx.
+							insts add: newVal afterIndex: lastOldUse - 2.
+							insts add: wp afterIndex: lastOldUse - 1.
+							wpIdx := wpIdx - 1]
+						ifFalse: [
+							insts removeAt: wpIdx.
+							insts add: wp afterIndex: lastOldUse - 1]]].
+			wpIdx := wpIdx - 1]]
+! !
+
+!LTCOptimizer methodsFor: 'known-bits and algebra'!
+knownOnesOf: val depth: d
+	| op |
+	d > 3 ifTrue: [^0].
+	op := val op.
+	val isConstantInt ifTrue: [^self maskValue: val constantValue type: val type].
+	op == #or ifTrue: [
+		^(self knownOnesOf: (val operands at: 1) resolve depth: d + 1)
+			bitOr: (self knownOnesOf: (val operands at: 2) resolve depth: d + 1)].
+	op == #and ifTrue: [
+		^(self knownOnesOf: (val operands at: 1) resolve depth: d + 1)
+			bitAnd: (self knownOnesOf: (val operands at: 2) resolve depth: d + 1)].
+	^0
+!
+knownZerosOf: val depth: d
+	| op wMask |
+	d > 3 ifTrue: [^0].
+	op := val op.
+	wMask := self maskValue: -1 type: val type.
+	val isConstantInt ifTrue: [^(self maskValue: val constantValue type: val type) bitXor: wMask].
+	op == #and ifTrue: [
+		^(self knownZerosOf: (val operands at: 1) resolve depth: d + 1)
+			bitOr: (self knownZerosOf: (val operands at: 2) resolve depth: d + 1)].
+	op == #or ifTrue: [
+		^(self knownZerosOf: (val operands at: 1) resolve depth: d + 1)
+			bitAnd: (self knownZerosOf: (val operands at: 2) resolve depth: d + 1)].
+	op == #shl ifTrue: [
+		| sh |
+		sh := (val operands at: 2) resolve.
+		(sh isConstantInt and: [sh constantValue >= 0 and: [sh constantValue < 64]]) ifTrue: [
+			| k |
+			k := sh constantValue.
+			^(((1 bitShift: k) - 1) bitOr: ((self knownZerosOf: (val operands at: 1) resolve depth: d + 1) bitShift: k)) bitAnd: wMask]].
+	op == #lshr ifTrue: [
+		| sh bits |
+		sh := (val operands at: 2) resolve.
+		bits := (LTCType byteSize: val type) * 8.
+		(sh isConstantInt and: [sh constantValue > 0 and: [sh constantValue < bits]]) ifTrue: [
+			| k topZeros |
+			k := sh constantValue.
+			topZeros := ((1 bitShift: k) - 1) bitShift: (bits - k).
+			^(topZeros bitOr: ((self knownZerosOf: (val operands at: 1) resolve depth: d + 1) bitShift: k negated)) bitAnd: wMask]].
+	op == #zext ifTrue: [
+		| src srcMask |
+		src := val operands first resolve.
+		srcMask := self maskValue: -1 type: src type.
+		^((self knownZerosOf: src depth: d + 1) bitOr: (wMask bitXor: srcMask)) bitAnd: wMask].
+	^0
+!
+simplifyAlgebraAndKnownBits: fn
+	fn blocks do: [:blk |
+		| extraConsts |
+		extraConsts := nil.
+		blk instructions do: [:inst |
+			inst replacement isNil ifTrue: [
+				| op |
+				inst resolveOperands.
+				op := inst op.
+				op == #add ifTrue: [
+					| a b t |
+					a := (inst operands at: 1) resolve.
+					b := (inst operands at: 2) resolve.
+					t := inst type.
+					b op == #neg
+						ifTrue: [inst op: #sub; operands: {a. b operands first resolve}]
+						ifFalse: [
+							a op == #neg
+								ifTrue: [inst op: #sub; operands: {b. a operands first resolve}]
+								ifFalse: [
+									(b isConstantInt and: [a op == #or and: [(a operands at: 2) resolve isConstantInt]]) ifTrue: [
+										| oc negB x |
+										oc := self maskValue: (a operands at: 2) resolve constantValue type: t.
+										negB := self maskValue: b constantValue negated type: t.
+										x := (a operands at: 1) resolve.
+										(oc = negB and: [(oc bitAnd: (self knownZerosOf: x depth: 0)) = oc]) ifTrue: [
+											inst replaceWith: x]]]]].
+				op == #sub ifTrue: [
+					| a b t |
+					a := (inst operands at: 1) resolve.
+					b := (inst operands at: 2) resolve.
+					t := inst type.
+					(b isConstantInt and: [a op == #or and: [(a operands at: 2) resolve isConstantInt]]) ifTrue: [
+						| oc bc x |
+						oc := self maskValue: (a operands at: 2) resolve constantValue type: t.
+						bc := self maskValue: b constantValue type: t.
+						x := (a operands at: 1) resolve.
+						(oc = bc and: [(oc bitAnd: (self knownZerosOf: x depth: 0)) = oc]) ifTrue: [
+							inst replaceWith: x]]].
+				((op == #sdiv or: [op == #srem]) and: [(inst operands at: 2) resolve isConstantInt]) ifTrue: [
+					| a bVal bits signBit |
+					a := (inst operands at: 1) resolve.
+					bVal := self signExtend: (inst operands at: 2) resolve constantValue from: inst type.
+					bits := (LTCType byteSize: inst type) * 8.
+					signBit := 1 bitShift: bits - 1.
+					(bVal > 1 and: [(bVal bitAnd: bVal - 1) = 0 and: [((self knownZerosOf: a depth: 0) bitAnd: signBit) ~= 0]]) ifTrue: [
+						| cInst |
+						cInst := fn newInst: #constInt type: inst type operands: #() aux: (op == #sdiv ifTrue: [bVal highBit - 1] ifFalse: [bVal - 1]).
+						cInst block: blk.
+						(extraConsts ifNil: [extraConsts := OrderedCollection new]) add: cInst.
+						inst op: (op == #sdiv ifTrue: [#lshr] ifFalse: [#and]); operands: {a. cInst}]].
+				(op == #and and: [(inst operands at: 2) resolve isConstantInt]) ifTrue: [
+					| a c |
+					a := (inst operands at: 1) resolve.
+					c := self maskValue: (inst operands at: 2) resolve constantValue type: inst type.
+					(c bitAnd: (self knownOnesOf: a depth: 0)) = c
+						ifTrue: [self turnIntoConstInt: inst value: c]
+						ifFalse: [
+							(c bitAnd: (self knownZerosOf: a depth: 0)) = c
+								ifTrue: [self turnIntoConstInt: inst value: 0]
+								ifFalse: [
+									a op == #and ifTrue: [
+										| a1 a2 |
+										a1 := (a operands at: 1) resolve.
+										a2 := (a operands at: 2) resolve.
+										(c bitAnd: (self knownOnesOf: a2 depth: 0)) = c
+											ifTrue: [inst operands at: 1 put: a1]
+											ifFalse: [
+												(c bitAnd: (self knownOnesOf: a1 depth: 0)) = c ifTrue: [
+													inst operands at: 1 put: a2]]]]]].
+				(op == #or and: [(inst operands at: 2) resolve isConstantInt]) ifTrue: [
+					| a c |
+					a := (inst operands at: 1) resolve.
+					c := self maskValue: (inst operands at: 2) resolve constantValue type: inst type.
+					(c bitAnd: (self knownOnesOf: a depth: 0)) = c ifTrue: [
+						inst replaceWith: a]]]].
+		extraConsts notNil ifTrue: [
+			extraConsts do: [:ci | blk instructions addFirst: ci]]]
+!
+extractRangeBoundFrom: cbrInst target: targetBlock
+	"If cbrInst branches to targetBlock iff x >= c (or <= c), answer {x. signedness. #lo|#hi. inclusiveBound}, else nil."
+	| cond tB fB isTrue a b pred x cVal t bits minV maxV |
+	tB := cbrInst aux at: 1.
+	fB := cbrInst aux at: 2.
+	tB == fB ifTrue: [^nil].
+	isTrue := targetBlock == tB.
+	(isTrue or: [targetBlock == fB]) ifFalse: [^nil].
+	cond := cbrInst operands first resolve.
+	cond op == #icmp ifFalse: [^nil].
+	a := (cond operands at: 1) resolve.
+	b := (cond operands at: 2) resolve.
+	pred := isTrue ifTrue: [cond aux] ifFalse: [self invertCond: cond aux].
+	(a isConstantInt and: [b isConstantInt not]) ifTrue: [
+		| tmp |
+		tmp := a. a := b. b := tmp.
+		pred := pred == #slt ifTrue: [#sgt] ifFalse: [
+			pred == #sle ifTrue: [#sge] ifFalse: [
+				pred == #sgt ifTrue: [#slt] ifFalse: [
+					pred == #sge ifTrue: [#sle] ifFalse: [
+						pred == #ult ifTrue: [#ugt] ifFalse: [
+							pred == #ule ifTrue: [#uge] ifFalse: [
+								pred == #ugt ifTrue: [#ult] ifFalse: [
+									pred == #uge ifTrue: [#ule] ifFalse: [pred]]]]]]]]].
+	(b isConstantInt and: [a isConstantInt not]) ifFalse: [^nil].
+	x := a.
+	t := x type.
+	(#(#i32 #u32 #i64 #u64) includes: t) ifFalse: [^nil].
+	bits := (LTCType byteSize: t) * 8.
+	(#(#slt #sle #sgt #sge) includes: pred) ifTrue: [
+		cVal := self signExtend: b constantValue from: t.
+		minV := (1 bitShift: bits - 1) negated.
+		maxV := (1 bitShift: bits - 1) - 1.
+		pred == #sge ifTrue: [^{x. #signed. #lo. cVal}].
+		pred == #sgt ifTrue: [^cVal < maxV ifTrue: [{x. #signed. #lo. cVal + 1}] ifFalse: [nil]].
+		pred == #sle ifTrue: [^{x. #signed. #hi. cVal}].
+		pred == #slt ifTrue: [^cVal > minV ifTrue: [{x. #signed. #hi. cVal - 1}] ifFalse: [nil]]].
+	(#(#ult #ule #ugt #uge) includes: pred) ifTrue: [
+		cVal := self zeroExtend: b constantValue from: t.
+		maxV := (1 bitShift: bits) - 1.
+		pred == #uge ifTrue: [^{x. #unsigned. #lo. cVal}].
+		pred == #ugt ifTrue: [^cVal < maxV ifTrue: [{x. #unsigned. #lo. cVal + 1}] ifFalse: [nil]].
+		pred == #ule ifTrue: [^{x. #unsigned. #hi. cVal}].
+		pred == #ult ifTrue: [^cVal > 0 ifTrue: [{x. #unsigned. #hi. cVal - 1}] ifFalse: [nil]]].
+	^nil
+!
+combineRangeChecks: fn
+	"Fold two-block range checks (x >= lo && x <= hi) into a single unsigned compare (uint)(x - lo) <= (hi - lo)."
+	| jtTargets useCounts bypassed changed |
+	fn blocks size <= 2 ifTrue: [^false].
+	jtTargets := IdentitySet new.
+	fn jumpTables do: [:jt | jt targetBlocks do: [:tb | jtTargets add: tb]].
+	useCounts := IdentityDictionary new.
+	fn blocks do: [:b |
+		b phis do: [:phi |
+			phi operands do: [:o |
+				| r |
+				r := o resolve.
+				useCounts at: r put: (useCounts at: r ifAbsent: [0]) + 1]].
+		b instructions do: [:inst |
+			inst operands do: [:o |
+				| r |
+				r := o resolve.
+				useCounts at: r put: (useCounts at: r ifAbsent: [0]) + 1]]].
+	bypassed := IdentitySet new.
+	changed := false.
+	fn blocks do: [:blkA |
+		((bypassed includes: blkA) not and: [blkA terminator notNil and: [blkA terminator op == #cbr]]) ifTrue: [
+			| tA targets merged |
+			tA := blkA terminator.
+			targets := {{tA aux at: 1. tA aux at: 2}. {tA aux at: 2. tA aux at: 1}}.
+			merged := false.
+			targets do: [:pair |
+				merged ifFalse: [
+					| blkB failB tB okB b1 b2 |
+					blkB := pair at: 1.
+					failB := pair at: 2.
+					(blkB ~~ blkA and: [blkB ~~ failB and: [blkB ~~ fn entryBlock and: [
+						(bypassed includes: blkB) not and: [(jtTargets includes: blkB) not and: [
+						blkB predecessors size = 1 and: [blkB predecessors first == blkA and: [blkB phis isEmpty]]]]]]]) ifTrue: [
+						tB := blkB terminator.
+						(tB notNil and: [tB op == #cbr and: [
+							(tB aux at: 1) ~~ (tB aux at: 2) and: [
+							(tB aux at: 1) == failB or: [(tB aux at: 2) == failB]]]]) ifTrue: [
+							okB := (tB aux at: 1) == failB ifTrue: [tB aux at: 2] ifFalse: [tB aux at: 1].
+							(okB ~~ blkB and: [okB ~~ failB and: [
+								okB phis isEmpty or: [(okB predecessors identityIncludes: blkA) not]]]) ifTrue: [
+								| cB bSafe failPhisOk |
+								cB := tB operands first resolve.
+								bSafe := cB op == #icmp and: [cB block == blkB and: [(useCounts at: cB ifAbsent: [0]) = 1 and: [
+									blkB instructions allSatisfy: [:mi |
+										mi == tB or: [mi == cB or: [mi isConstantInt and: [(useCounts at: mi ifAbsent: [0]) <= 1]]]]]]].
+								failPhisOk := bSafe and: [
+									failB phis allSatisfy: [:fp |
+										| idxA idxB |
+										idxA := fp aux identityIndexOf: blkA.
+										idxB := fp aux identityIndexOf: blkB.
+										idxB = 0 or: [idxA > 0 and: [(fp operands at: idxA) resolve == (fp operands at: idxB) resolve]]]].
+								failPhisOk ifTrue: [
+									b1 := self extractRangeBoundFrom: tA target: blkB.
+									b2 := self extractRangeBoundFrom: tB target: okB.
+									(b1 notNil and: [b2 notNil and: [
+										(b1 at: 1) == (b2 at: 1) and: [(b1 at: 2) == (b2 at: 2) and: [(b1 at: 3) ~~ (b2 at: 3)]]]]) ifTrue: [
+										| x t bits loVal hiVal span |
+										x := b1 at: 1.
+										t := x type.
+										bits := (LTCType byteSize: t) * 8.
+										loVal := (b1 at: 3) == #lo ifTrue: [b1 at: 4] ifFalse: [b2 at: 4].
+										hiVal := (b1 at: 3) == #hi ifTrue: [b1 at: 4] ifFalse: [b2 at: 4].
+										span := hiVal - loVal.
+										(span >= 0 and: [span < ((1 bitShift: bits) - 1)]) ifTrue: [
+											| cmpInst |
+											cmpInst := nil.
+											(bits = 64 and: [loVal = -2147483648 and: [hiVal = 2147483647]])
+												ifTrue: [
+													| tr sx |
+													tr := fn newInst: #trunc type: #i32 operands: {x} aux: nil.
+													blkA addInstBeforeTerminator: tr.
+													sx := fn newInst: #sext type: t operands: {tr} aux: nil.
+													blkA addInstBeforeTerminator: sx.
+													cmpInst := fn newInst: #icmp type: #bool operands: {sx. x} aux: #eq.
+													blkA addInstBeforeTerminator: cmpInst]
+												ifFalse: [
+													(bits = 64 and: [loVal = 0 and: [hiVal = 16rFFFFFFFF]])
+														ifTrue: [
+															| tr zx |
+															tr := fn newInst: #trunc type: #u32 operands: {x} aux: nil.
+															blkA addInstBeforeTerminator: tr.
+															zx := fn newInst: #zext type: t operands: {tr} aux: nil.
+															blkA addInstBeforeTerminator: zx.
+															cmpInst := fn newInst: #icmp type: #bool operands: {zx. x} aux: #eq.
+															blkA addInstBeforeTerminator: cmpInst]
+														ifFalse: [
+															(bits = 32 or: [span <= 16r7FFFFFFF and: [loVal = 0 or: [loVal negated between: -16r80000000 and: 16r7FFFFFFF]]]) ifTrue: [
+																| shifted spanC |
+																loVal = 0
+																	ifTrue: [shifted := x]
+																	ifFalse: [
+																		| loC |
+																		loC := fn newInst: #constInt type: t operands: #() aux: (self maskValue: loVal type: t).
+																		blkA addInstBeforeTerminator: loC.
+																		shifted := fn newInst: #sub type: t operands: {x. loC} aux: nil.
+																		blkA addInstBeforeTerminator: shifted].
+																spanC := fn newInst: #constInt type: t operands: #() aux: (self maskValue: span type: t).
+																blkA addInstBeforeTerminator: spanC.
+																cmpInst := fn newInst: #icmp type: #bool operands: {shifted. spanC} aux: #ule.
+																blkA addInstBeforeTerminator: cmpInst]]].
+											cmpInst notNil ifTrue: [
+												tA operands: {cmpInst}.
+												tA aux: {okB. failB. tA aux at: 3}.
+												okB phis do: [:op |
+													1 to: op aux size do: [:pi |
+														(op aux at: pi) == blkB ifTrue: [op aux at: pi put: blkA]]].
+												bypassed add: blkB.
+												merged := true.
+												changed := true]]]]]]]]]]].
+	^changed
 ! !

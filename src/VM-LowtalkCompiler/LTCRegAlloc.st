@@ -6,7 +6,7 @@ Object subclass: #LTCInterval
 LTCInterval comment: 'I represent a live interval [startPos, endPos] (with optional disjoint live-range segments for lifetime holes) for a virtual register in linear scan register allocation.'!
 
 Object subclass: #LTCRegAlloc
-	instanceVariableNames: 'mFn irFn numVRegs blockStarts blockEnds intervals fixedBusy hasCalls hasProfile entryWeight spillCount callLiveMap coldCallerGPR allocatableCallerGPR allocatableCalleeGPR allocatableCallerFPR allocatableCalleeFPR'
+	instanceVariableNames: 'mFn irFn numVRegs blockStarts blockEnds intervals fixedBusy hasCalls hasProfile entryWeight spillCount callLiveMap coldCallerGPR allocatableCallerGPR allocatableCalleeGPR allocatableCallerFPR allocatableCalleeFPR liveInBits liveOutBits globalVRegMap'
 	classVariableNames: ''
 	package: 'VM-LowtalkCompiler'!
 
@@ -265,8 +265,14 @@ isColdCallerGPR: r
 scratchGPR
 	^16
 !
+scratchGPR2
+	^17
+!
 scratchFPR
 	^62
+!
+scratchFPR2
+	^63
 !
 rangeMergeGap
 	"Live ranges this close are merged: 1 also merges a use at p with a redefinition at p + 1."
@@ -538,7 +544,14 @@ computeLivenessAndIntervals
 						curEnd at: gid put: 0]].
 				touched removeAll]].
 		globalVRegs do: [:vid |
-			(intervals at: vid) finalizeRangesMergingGap: self rangeMergeGap]].
+			(intervals at: vid) finalizeRangesMergingGap: self rangeMergeGap].
+		liveInBits := liveIn.
+		liveOutBits := liveOut.
+		globalVRegMap := globalMap]
+		ifFalse: [
+			liveInBits := nil.
+			liveOutBits := nil.
+			globalVRegMap := nil].
 
 	"Pass 3: mark local intervals that cross call sites, record callLiveMap/callCrossCost, and adjust remat spill cost."
 	callPositions := callPositions asArray.
@@ -1076,66 +1089,75 @@ emitLoadIntConstPhys: u into: dst is64: is64 into: out
 
 !LTCRegAlloc methodsFor: 'parallel copy expansion'!
 expandParCopy: inst into: out
-	"Expand parallel copy defs[i] := uses[i] handling register cycles and spills via x16/d30."
-	| regCopies memCopies |
-	regCopies := OrderedCollection new.
-	memCopies := OrderedCollection new.
+	"Expand parallel copy defs[i] := uses[i] handling register and spill-slot chains and cycles via two scratch regs."
+	| copies |
+	copies := OrderedCollection new: inst defs size.
 	1 to: inst defs size do: [:i |
-		| d s |
+		| d s dLoc sLoc |
 		d := inst defs at: i.
 		s := inst uses at: i.
-		"Skip dead remat-only destinations."
-		(d isVirtual and: [d physReg isNil and: [d rematInfo notNil]]) ifFalse: [
-			(d physReg notNil and: [s physReg notNil])
-				ifTrue: [
-					d physReg ~= s physReg ifTrue: [
-						regCopies add: {d physReg. s physReg. d isFPR}]]
-				ifFalse: [
-					memCopies add: {d. s}]]].
-	"1. First copy any reg -> mem (spill dsts whose src is currently in a reg, before regCopies overwrite regs)."
-	memCopies do: [:mc |
-		| d s |
-		d := mc at: 1.
-		s := mc at: 2.
-		(d physReg isNil and: [s physReg notNil]) ifTrue: [
-			self emitSpillStorePhys: (mFn physRegs at: s physReg + 1) vreg: d into: out]].
-	"2. Resolve reg -> reg parallel copies (breaking cycles with x16 / d30)."
-	[regCopies isEmpty] whileFalse: [
+		"Skip dead remat-only or unused spilled destinations."
+		(d isVirtual and: [d physReg isNil and: [d spillSlot isNil]]) ifFalse: [
+			dLoc := d physReg ifNotNil: [:r | r] ifNil: [-1 - d spillSlot].
+			sLoc := s physReg
+				ifNotNil: [:r | r]
+				ifNil: [s rematInfo isNil ifTrue: [-1 - s spillSlot] ifFalse: [nil]].
+			"Skip self-copies (same physical register or same spill slot)."
+			dLoc = sLoc ifFalse: [
+				copies add: {dLoc. sLoc. d isFPR. d. s}]]].
+	[copies isEmpty] whileFalse: [
 		| readyIdx |
 		readyIdx := 0.
-		1 to: regCopies size do: [:i |
+		1 to: copies size do: [:i |
 			readyIdx = 0 ifTrue: [
-				| dstR isUsed |
-				dstR := (regCopies at: i) at: 1.
-				isUsed := regCopies anySatisfy: [:other | (other at: 2) = dstR].
-				isUsed ifFalse: [readyIdx := i]]].
+				| dstLoc |
+				dstLoc := (copies at: i) at: 1.
+				(copies anySatisfy: [:other | (other at: 2) = dstLoc]) ifFalse: [readyIdx := i]]].
 		readyIdx > 0
 			ifTrue: [
 				| c |
-				c := regCopies removeAt: readyIdx.
-				self emitPhysMoveFrom: (c at: 2) to: (c at: 1) isFPR: (c at: 3) into: out]
+				c := copies removeAt: readyIdx.
+				self emitParCopyEntry: c into: out]
 			ifFalse: [
-				"Cycle: save first copy's src into scratch (x16 or d30), rewrite all uses of that src to scratch."
-				| c srcR tmpR |
-				c := regCopies first.
-				srcR := c at: 2.
-				tmpR := (c at: 3) ifTrue: [self scratchFPR] ifFalse: [self scratchGPR].
-				self emitPhysMoveFrom: srcR to: tmpR isFPR: (c at: 3) into: out.
-				regCopies do: [:other |
-					(other at: 2) = srcR ifTrue: [other at: 2 put: tmpR]]]].
-	"3. Finally handle mem/remat -> reg and mem/remat -> mem."
-	memCopies do: [:mc |
-		| d s |
-		d := mc at: 1.
-		s := mc at: 2.
-		s physReg isNil ifTrue: [
-			d physReg notNil
-				ifTrue: [self emitReloadOrRemat: s intoPhys: (mFn physRegs at: d physReg + 1) into: out]
-				ifFalse: [
-					| sr |
-					sr := mFn physRegs at: (d isFPR ifTrue: [self scratchFPR] ifFalse: [self scratchGPR]) + 1.
-					self emitReloadOrRemat: s intoPhys: sr into: out.
-					self emitSpillStorePhys: sr vreg: d into: out]]]
+				"Pure cycle over registers and/or spill slots: save first copy's src into secondary scratch (r10/xmm14 or x17/d31)."
+				| c srcLoc isFPR tmpR |
+				c := copies first.
+				srcLoc := c at: 2.
+				isFPR := c at: 3.
+				tmpR := isFPR ifTrue: [self scratchFPR2] ifFalse: [self scratchGPR2].
+				srcLoc >= 0
+					ifTrue: [self emitPhysMoveFrom: srcLoc to: tmpR isFPR: isFPR into: out]
+					ifFalse: [self emitSpillLoadPhys: (mFn physRegs at: tmpR + 1) slot: (-1 - srcLoc) isFPR: isFPR into: out].
+				copies do: [:other |
+					(other at: 2) = srcLoc ifTrue: [other at: 2 put: tmpR]]]]
+!
+emitParCopyEntry: c into: out
+	| dstLoc srcLoc isFPR d s |
+	dstLoc := c at: 1.
+	srcLoc := c at: 2.
+	isFPR := c at: 3.
+	d := c at: 4.
+	s := c at: 5.
+	dstLoc >= 0
+		ifTrue: [
+			| dPhys |
+			(srcLoc notNil and: [srcLoc >= 0]) ifTrue: [
+				self emitPhysMoveFrom: srcLoc to: dstLoc isFPR: isFPR into: out.
+				^self].
+			dPhys := mFn physRegs at: dstLoc + 1.
+			srcLoc isNil
+				ifTrue: [self emitReloadOrRemat: s intoPhys: dPhys into: out]
+				ifFalse: [self emitSpillLoadPhys: dPhys slot: (-1 - srcLoc) isFPR: isFPR into: out]]
+		ifFalse: [
+			| sr |
+			(srcLoc notNil and: [srcLoc >= 0]) ifTrue: [
+				self emitSpillStorePhys: (mFn physRegs at: srcLoc + 1) vreg: d into: out.
+				^self].
+			sr := mFn physRegs at: (isFPR ifTrue: [self scratchFPR] ifFalse: [self scratchGPR]) + 1.
+			srcLoc isNil
+				ifTrue: [self emitReloadOrRemat: s intoPhys: sr into: out]
+				ifFalse: [self emitSpillLoadPhys: sr slot: (-1 - srcLoc) isFPR: isFPR into: out].
+			self emitSpillStorePhys: sr vreg: d into: out]
 !
 emitPhysMoveFrom: srcR to: dstR isFPR: isFPR into: out
 	srcR = dstR ifTrue: [^self].
