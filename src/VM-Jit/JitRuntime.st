@@ -449,6 +449,7 @@ refreshState
 	stateBlock frames: (self cCoerce: interpreter frames to: 'uint64_t').
 	stateBlock youngLo: gc youngLo.
 	stateBlock youngHi: gc youngHi.
+	stateBlock youngSize: gc youngHi - gc youngLo.
 	stateBlock arrayClass: memory clsArray.
 	stateBlock pointClass: memory clsPoint.
 	stateBlock stackLimitNormal: interpreter cstackEnd - (8 * (analysis maxDepthLimit + CTX_SLACK + 1)) asUInt64.
@@ -1663,7 +1664,7 @@ JitState comment: 'What machine code reads through x22: nil, true and false and 
 
 !JitState class methodsFor: 'declaring'!
 fields
-	^#((nilOop oop) (trueOop oop) (falseOop oop) (interrupt int32_t) (pad int32_t) (frames uint64_t) (exitSp uint64_t) (youngLo uint64_t) (youngHi uint64_t)
+	^#((nilOop oop) (trueOop oop) (falseOop oop) (interrupt int32_t) (pad int32_t) (frames uint64_t) (exitSp uint64_t) (youngLo uint64_t) (youngHi uint64_t) (youngSize uint64_t)
 		(arrayClass oop) (pointClass oop)
 		(stackLimit uint64_t) (stackLimitNormal uint64_t) (baseFrame uint64_t) (baseRecord uint64_t)
 		(edenBox uint64_t)

@@ -1075,6 +1075,7 @@ struct jit_state {
     uint64_t exit_sp;
     uint64_t young_lo;
     uint64_t young_hi;
+    uint64_t young_size;
     oop array_class;
     oop point_class;
     uint64_t stack_limit;
@@ -1100,7 +1101,7 @@ struct jit_state {
     uint64_t dump[64];
     uint64_t pending_bound_frame;
 };
-_Static_assert(sizeof(jit_state) == 816, "the simulator lays out JitState as C does");
+_Static_assert(sizeof(jit_state) == 824, "the simulator lays out JitState as C does");
 
 struct large_operand {
     const uint64_t *limbs;

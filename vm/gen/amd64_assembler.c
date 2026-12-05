@@ -3242,6 +3242,10 @@ int64_t effect_at(uint64_t address)
     }
     if (op2 >= 0) {
         return ({
+    if (op2 == 0x1F) {
+        r_effect0_f = len | 0LL | 16711680LL | 4278190080LL | 0LL;
+        goto exit_effect0_f;
+    }
     if (pre != 0) {
         if ((op2 == 0x10) || ((op2 == 0x28) || ((op2 == 0x2A) || ((op2 == 0x2E) || ((op2 == 0x51) || ((op2 == 0x58) || ((op2 == 0x59) || ((op2 == 0x5C) || ((op2 == 0x5E) || (op2 == 0x6E)))))))))) {
             r_effect0_f = len | 0LL | 16711680LL | 4278190080LL | 0LL;
@@ -3314,10 +3318,6 @@ exit_store_length_2:;
     r_store_length_3 = len_7 | 0LL | 16711680LL | 4278190080LL | 0LL;
 exit_store_length_3:;
     r_store_length_3; });
-        goto exit_effect0_f;
-    }
-    if (op2 == 0x1F) {
-        r_effect0_f = len | 0LL | 16711680LL | 4278190080LL | 0LL;
         goto exit_effect0_f;
     }
     r_effect0_f = 0;

@@ -66,12 +66,12 @@ limit
 	^cacheLimit
 !
 allocate: size
-	"Answer the address of size bytes for code (16-byte aligned), 0 if the cache is full."
+	"Answer the address of size bytes for code (32-byte aligned), 0 if the cache is full."
 	<export>
 	| a |
 	a := cacheTop.
 	cacheLimit - a < size ifTrue: [^0].
-	cacheTop := (a + size + 15) bitClear: 15.
+	cacheTop := (a + size + 31) bitClear: 31.
 	^a
 !
 flush

@@ -16,7 +16,7 @@ uint64_t code_cache_allocate(uint64_t size)
     if (cache_limit - a < size) {
         return 0;
     }
-    cache_top = (a + size + 15) & 18446744073709551600ULL;
+    cache_top = (a + size + 31) & 18446744073709551584ULL;
     return a;
 }
 

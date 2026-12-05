@@ -1,5 +1,5 @@
 OptModule subclass: #OptRegalloc
-	instanceVariableNames: 'ir passes builtins raLiveWords raLiveIn raLiveOut raLiveArena raSorted raSortCount raBucket raBucketNext raActive raActiveCount raFreeRegs raSafePos raSafeCall raSafeCount raSlotTop raSlotFree raSlotFreeCount raSlotBase raRawTop raRawFree raRawFreeCount raRawBase raValidSlots raMaxPos raSafeList raSafeListCount raCost'
+	instanceVariableNames: 'ir passes builtins raLiveWords raLiveIn raLiveOut raLiveArena raSorted raSortCount raBucket raBucketNext raActive raActiveCount raFreeRegs raSafePos raSafeCall raSafeCount raSlotTop raSlotFree raSlotFreeCount raSlotBase raRawTop raRawFree raRawFreeCount raRawBase raValidSlots raMaxPos raSafeList raSafeListCount raCost raHint'
 	classVariableNames: 'RA_ARENA RA_MAX_ACTIVE RA_MAX_SAFE RA_MAX_SAFELIST RA_MAX_SLOTS RA_NREGS'
 	package: 'VM-Jit'!
 
@@ -11,7 +11,7 @@ declarations
 		(raSorted 'int32_t[OPT_MAX_NODES]') (raSortCount int32_t) (raBucket 'int32_t[OPT_MAX_NODES]') (raBucketNext 'int32_t[OPT_MAX_NODES]')
 		(raActive 'int32_t[RA_MAX_ACTIVE]') (raActiveCount int32_t) (raFreeRegs 'int32_t[RA_NREGS]')
 		(raSafePos 'int32_t[RA_MAX_SAFE]') (raSafeCall 'uint8_t[RA_MAX_SAFE]') (raSafeCount int32_t)
-		(raSlotTop int32_t) (raSlotFree 'int32_t[RA_MAX_SLOTS]') (raSlotFreeCount int32_t) (raSlotBase int32_t) (raRawTop int32_t) (raRawFree 'int32_t[RA_MAX_SLOTS]') (raRawFreeCount int32_t) (raRawBase int32_t) (raCost 'int32_t[OPT_MAX_NODES]') (raValidSlots int32_t) (raMaxPos int32_t) (raSafeList 'int32_t[RA_MAX_SAFELIST]') (raSafeListCount int32_t))
+		(raSlotTop int32_t) (raSlotFree 'int32_t[RA_MAX_SLOTS]') (raSlotFreeCount int32_t) (raSlotBase int32_t) (raRawTop int32_t) (raRawFree 'int32_t[RA_MAX_SLOTS]') (raRawFreeCount int32_t) (raRawBase int32_t) (raCost 'int32_t[OPT_MAX_NODES]') (raHint 'int8_t[OPT_MAX_NODES]') (raValidSlots int32_t) (raMaxPos int32_t) (raSafeList 'int32_t[RA_MAX_SAFELIST]') (raSafeListCount int32_t))
 !
 initialize
 	RA_ARENA := 1048576.
@@ -257,9 +257,11 @@ extend: v to: pos
 !
 buildIntervals
 	<function>
-	| b bl in out n nd k e p s st after bits weight depth |
+	| b bl in out n nd op k e p s st after bits weight depth |
 	"x86: what keeping a value in its slot costs, for linearScan: its definition and uses, 8 times for each loop around them (a frame state's uses cost nothing)"
-	asm isX64 ifTrue: [0 to: ir nodeCount - 1 do: [:i | raCost at: i put: 0]].
+	0 to: ir nodeCount - 1 do: [:i |
+		raHint at: i put: -1.
+		asm isX64 ifTrue: [raCost at: i put: 0]].
 	0 to: passes orderCount - 1 do: [:i |
 		b := passes orderAt: i.
 		bl := ir block: b.
@@ -280,9 +282,17 @@ buildIntervals
 		n := bl first.
 		[n >= 0] whileTrue: [
 			nd := ir node: n.
+			op := nd op asInt32.
 			self extend: n to: nd pos.
 			asm isX64 ifTrue: [self cost: n plus: weight].
-			nd op asInt32 = O_PHI
+			op = O_PARAM ifTrue: [nd aux = -1 ifTrue: [raHint at: n put: 0]].
+			(op = O_SEND or: [op = O_CALL]) ifTrue: [
+				raHint at: n put: 0.
+				(nd nargs > 0 and: [(self isValue: (ir operand: nd args)) and: [(raHint at: (ir operand: nd args)) < 0]]) ifTrue: [
+					raHint at: (ir operand: nd args) put: 0]].
+			(op = O_RETURN and: [(self isValue: nd a) and: [(raHint at: nd a) < 0]]) ifTrue: [
+				raHint at: nd a put: 0].
+			op = O_PHI
 				ifTrue: [
 					"the moves into a phi are at the ends of its predecessors"
 					e := bl preds.
@@ -299,12 +309,12 @@ buildIntervals
 				ifFalse: [
 					nd a >= 0 ifTrue: [self extend: nd a to: nd pos].
 					nd b >= 0 ifTrue: [self extend: nd b to: nd pos].
-					(nd c >= 0 and: [nd op asInt32 ~= O_SEND]) ifTrue: [self extend: nd c to: nd pos].
+					(nd c >= 0 and: [op ~= O_SEND]) ifTrue: [self extend: nd c to: nd pos].
 					0 to: nd nargs asInt32 - 1 do: [:j | self extend: (ir operand: nd args + j) to: nd pos].
 					asm isX64 ifTrue: [
 						nd a >= 0 ifTrue: [self cost: nd a plus: weight].
 						nd b >= 0 ifTrue: [self cost: nd b plus: weight].
-						(nd c >= 0 and: [nd op asInt32 ~= O_SEND]) ifTrue: [self cost: nd c plus: weight].
+						(nd c >= 0 and: [op ~= O_SEND]) ifTrue: [self cost: nd c plus: weight].
 						0 to: nd nargs asInt32 - 1 do: [:j | self cost: (ir operand: nd args + j) plus: weight]].
 					"a safepoint's state is read while it runs: its values outlive it"
 					after := (self isSafepoint: n) ifTrue: [nd pos + 1] ifFalse: [nd pos].
@@ -319,7 +329,7 @@ buildIntervals
 linearScan
 	"Registers in order of interval start; spill the interval that ends last when none is free."
 	<function>
-	| v nd j r victim far lo hi dbl best |
+	| v nd j r h victim far lo hi dbl best |
 	self sortIntervals.
 	raActiveCount := 0.
 	0 to: RA_NREGS - 1 do: [:i | raFreeRegs at: i put: 1].
@@ -346,7 +356,9 @@ linearScan
 		lo := dbl ifTrue: [20] ifFalse: [0].
 		hi := dbl ifTrue: [RA_NREGS - 1] ifFalse: [19].
 		r := -1.
-		lo to: hi do: [:k | (r < 0 and: [(raFreeRegs at: k) = 1]) ifTrue: [r := k]].
+		h := (raHint at: v) asInt32.
+		(h >= lo and: [h <= hi and: [(raFreeRegs at: h) = 1]]) ifTrue: [r := h].
+		r < 0 ifTrue: [lo to: hi do: [:k | (r < 0 and: [(raFreeRegs at: k) = 1]) ifTrue: [r := k]]].
 		r >= 0
 			ifTrue: [
 				raFreeRegs at: r put: 0.

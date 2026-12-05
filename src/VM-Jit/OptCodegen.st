@@ -366,10 +366,15 @@ jumpTargetOf: t
 !
 bindBlock: b after: prev
 	"b's label. Control that can only fall into b from prev, the block before it (its one predecessor, which neither branches to it nor is jumped through), keeps what registers hold."
-	| keep |
+	| keep bl |
 	self catchUp.
-	keep := (ir block: b) npreds = 1 and: [prev >= 0 and: [(ir pred: 0 of: b) = prev and: [(self jumpTargetOf: prev) = prev and: [(asm hasBranchesTo: (ir block: b) label) not]]]].
-	asm bind: (ir block: b) label.
+	bl := ir block: b.
+	asm isX64 ifTrue: [
+		((bl flags bitAnd: BF_LOOP) ~= 0 and: [(self isEmpty: b) not]) ifTrue: [
+			(prev < 0 or: [(passes loopDepthOf: prev) < (passes loopDepthOf: b) or: [(ir block: prev) succ0 ~= b and: [(ir block: prev) succ1 ~= b]]]) ifTrue: [
+				asm alignCodeTo: 32]]].
+	keep := bl npreds = 1 and: [prev >= 0 and: [(ir pred: 0 of: b) = prev and: [(self jumpTargetOf: prev) = prev and: [(asm hasBranchesTo: bl label) not]]]].
+	asm bind: bl label.
 	keep ifTrue: [cgBinds := asm labelsBound]
 !
 emitBlock: b next: nextBlock
@@ -467,6 +472,16 @@ register: r holds: off
 holderOf: off
 	0 to: cgHeldCount - 1 do: [:i | (cgHeldSlot at: i) = off ifTrue: [^cgHeldReg at: i]].
 	^-1
+!
+slotOperandOf: v
+	"x86: v's frame slot if v lives in its slot (not a register, not a constant) and no register currently holds that slot; else -1."
+	<arch: #x86_64>
+	| nd |
+	nd := ir node: v.
+	(nd op asInt32 = O_CONST or: [nd reg >= 0 or: [nd slot < 0]]) ifTrue: [^-1].
+	self catchUp.
+	(self holderOf: 8 * nd slot asInt32) >= 0 ifTrue: [^-1].
+	^nd slot asInt32
 !
 forgetAll
 	cgHeldCount := 0
@@ -645,7 +660,7 @@ headerFlagsOffset
 !OptCodegen methodsFor: 'nodes'!
 emitNode: n block: b next: nextBlock
 	<function>
-	| nd op x y r s |
+	| nd op x y r s sa c |
 	nd := ir node: n.
 	op := nd op asInt32.
 	op = O_PHI ifTrue: [^self].
@@ -657,6 +672,10 @@ emitNode: n block: b next: nextBlock
 		self load: r slot: nd aux asInt32.
 		^self def: n from: r].
 	op = O_STORESLOT ifTrue: [
+		asm isX64 ifTrue: [
+			((ir node: nd a) op asInt32 = O_CONST and: [((ir node: nd a) aux bitAnd: 7) ~= 0 and: [asm fitsImm32: (ir node: nd a) aux]]) ifTrue: [
+				asm storeWordAt: X20 offset: 8 * nd aux asInt32 imm: (ir node: nd a) aux.
+				^self]].
 		self store: (self src: nd a into: self scratchA) slot: nd aux asInt32.
 		^self].
 	op = O_PARAM ifTrue: [
@@ -689,9 +708,12 @@ emitNode: n block: b next: nextBlock
 	op = O_SIZE ifTrue: [
 		x := self src: nd a into: self scratchB.
 		self emitSizeOf: x kind: nd aux asInt32 fixed: nd aux2 asInt32.
-		asm add: X16 with: X16 with: X16.
 		r := self dst: n.
-		asm orr: r with: X16 imm: 1.
+		asm isX64
+			ifTrue: [asm leaTagSmi: r from: X16]
+			ifFalse: [
+				asm add: X16 with: X16 with: X16.
+				asm orr: r with: X16 imm: 1].
 		^self def: n from: r].
 	op = O_CLASSOF ifTrue: [^self emitClassOf: n].
 	(op = O_STRHASH or: [op = O_STRCMP]) ifTrue: [^self emitString: n].
@@ -713,8 +735,11 @@ emitNode: n block: b next: nextBlock
 		s := self deoptLabelFor: n.
 		x := self src: nd a into: self scratchA.
 		asm comment: 'guard: not immutable, once before the loop (its stores into it check nothing)'.
-		asm ldr: X16 base: x offset: 0.
-		asm tst: X16 imm: H_IMMUTABLE.
+		asm isX64
+			ifTrue: [asm testByteAt: x offset: 7 imm: 16r08]
+			ifFalse: [
+				asm ldr: X16 base: x offset: 0.
+				asm tst: X16 imm: H_IMMUTABLE].
 		asm b: s if: COND_NE.
 		^self].
 	op = O_GUARDEQ ifTrue: [
@@ -728,9 +753,12 @@ emitNode: n block: b next: nextBlock
 		s := self deoptLabelFor: n.
 		x := self src: nd a into: self scratchB.
 		asm comment: ((nd flags bitAnd: NF_HOISTED) ~= 0 ifTrue: ['guard: the closure whose body is inline, once before the loop'] ifFalse: ['guard: the closure whose body is inline']).
-		asm ldr: X16 base: x offset: (self fieldOffset: BC_STARTPC).
-		asm mov: X17 imm: (self intOop: nd aux) asInt64.
-		asm cmp: X16 with: X17.
+		asm isX64
+			ifTrue: [asm cmpWordAt: x offset: (self fieldOffset: BC_STARTPC) imm: (self intOop: nd aux) asInt64]
+			ifFalse: [
+				asm ldr: X16 base: x offset: (self fieldOffset: BC_STARTPC).
+				asm mov: X17 imm: (self intOop: nd aux) asInt64.
+				asm cmp: X16 with: X17].
 		asm b: s if: COND_NE.
 		asm ldr: X16 base: x offset: (self fieldOffset: BC_OUTER).
 		asm ldr: X16 base: X16 offset: (self fieldOffset: CTX_METHOD).
@@ -740,8 +768,15 @@ emitNode: n block: b next: nextBlock
 	op = O_CAST ifTrue: [^self def: n from: (self src: nd a into: self scratchB)].
 	op = O_GUARDINT ifTrue: [
 		s := self deoptLabelFor: n.
-		x := self src: nd a into: self scratchB.
 		asm comment: ((nd flags bitAnd: NF_HOISTED) ~= 0 ifTrue: ['guard: a SmallInteger, once before the loop'] ifFalse: ['guard: a SmallInteger']).
+		asm isX64 ifTrue: [
+			nd reg < 0 ifTrue: [
+				sa := self slotOperandOf: nd a.
+				(sa >= 0 and: [nd slot = sa]) ifTrue: [
+					asm testByteAt: X20 offset: 8 * sa imm: 1.
+					asm b: s if: COND_EQ.
+					^self]]].
+		x := self src: nd a into: self scratchB.
 		asm tst: x imm: 1.
 		asm b: s if: COND_EQ.
 		^self def: n from: x].
@@ -765,8 +800,11 @@ emitNode: n block: b next: nextBlock
 		s := self deoptLabelFor: n.
 		asm comment: 'the Character of a SmallInteger (0 to 16r10FFFF)'.
 		asm asr: X16 with: x imm: 1.
-		asm mov: X17 imm: CHAR_VALUE_MAX.
-		asm cmp: X16 with: X17.
+		asm isX64
+			ifTrue: [asm cmp: X16 imm: CHAR_VALUE_MAX]
+			ifFalse: [
+				asm mov: X17 imm: CHAR_VALUE_MAX.
+				asm cmp: X16 with: X17].
 		asm b: s if: COND_HI.
 		asm lsl: r with: X16 imm: 3.
 		asm orr: r with: r imm: 2.
@@ -781,7 +819,7 @@ emitNode: n block: b next: nextBlock
 				asm cmp: x with: y.
 				asm b: s if: (nd aux2 = 1 ifTrue: [COND_GE] ifFalse: [COND_GT])]
 			ifFalse: [
-				nd aux <= 4095
+				(asm isX64 ifTrue: [nd aux between: -16r7FFFFFFF and: 16r7FFFFFFF] ifFalse: [nd aux between: 0 and: 4095])
 					ifTrue: [asm cmp: y imm: nd aux]
 					ifFalse: [
 						asm mov: X17 imm: nd aux.
@@ -799,8 +837,22 @@ emitNode: n block: b next: nextBlock
 		^self].
 	(op = O_IAND or: [op = O_IOR or: [op = O_IXOR]]) ifTrue: [
 		x := self src: nd a into: self scratchA.
-		y := self src: nd b into: self scratchB.
 		r := self dst: n.
+		((ir node: nd b) op asInt32 = O_CONST and: [self isInt: (ir node: nd b) aux asUInt64]) ifTrue: [
+			c := op = O_IXOR ifTrue: [(ir node: nd b) aux - 1] ifFalse: [(ir node: nd b) aux].
+			(asm logicalImmediate: c asUInt64 width: 64) >= 0 ifTrue: [
+				op = O_IAND ifTrue: [asm and: r with: x imm: c].
+				op = O_IOR ifTrue: [asm orr: r with: x imm: c].
+				op = O_IXOR ifTrue: [asm eor: r with: x imm: c].
+				^self def: n from: r]].
+		asm isX64 ifTrue: [
+			sa := self slotOperandOf: nd b.
+			sa >= 0 ifTrue: [
+				r ~= x ifTrue: [asm mov: r with: x].
+				asm alu: (op = O_IAND ifTrue: [16r23] ifFalse: [op = O_IOR ifTrue: [16r0B] ifFalse: [16r33]]) rd: r withWordAt: X20 offset: 8 * sa.
+				op = O_IXOR ifTrue: [asm orr: r with: r imm: 1].
+				^self def: n from: r]].
+		y := self src: nd b into: self scratchB.
 		op = O_IAND ifTrue: [asm and: r with: x with: y].
 		op = O_IOR ifTrue: [asm orr: r with: x with: y].
 		op = O_IXOR ifTrue: [
@@ -845,32 +897,43 @@ conditionOf: n
 	nd op asInt32 = O_EQ ifTrue: [^COND_EQ].
 	nd op asInt32 = O_CLASSIS ifTrue: [^COND_EQ].
 	nd op asInt32 = O_NE ifTrue: [^COND_NE].
-	nd op asInt32 = O_BOTHINT ifTrue: [^COND_EQ].
+	nd op asInt32 = O_BOTHINT ifTrue: [^COND_NE].
 	k := nd aux asInt32.
 	"floats: unordered (NaN) compares false, except ~="
 	nd op asInt32 = O_FCMP ifTrue: [^k caseOf: {[2] -> [COND_MI]. [3] -> [COND_GT]. [4] -> [COND_LS]. [5] -> [COND_GE]. [6] -> [COND_EQ]} otherwise: [COND_NE]].
 	^k caseOf: {[2] -> [COND_LT]. [3] -> [COND_GT]. [4] -> [COND_LE]. [5] -> [COND_GE]. [6] -> [COND_EQ]} otherwise: [COND_NE]
 !
 emitCompare: n
-	| nd x y |
+	| nd x y op sb |
 	nd := ir node: n.
-	nd op asInt32 = O_FCMP ifTrue: [
+	op := nd op asInt32.
+	op = O_FCMP ifTrue: [
 		x := self dsrc: nd a into: D0.
 		y := self dsrc: nd b into: D1.
 		^asm fcmp: x with: y].
+	asm isX64 ifTrue: [
+		(op ~= O_CLASSIS and: [op ~= O_BOTHINT and: [(ir node: nd b) op asInt32 ~= O_CONST and: [(ir node: nd b) reg >= 0]]]) ifTrue: [
+			sb := self slotOperandOf: nd a.
+			sb >= 0 ifTrue: [^asm cmpWordAt: X20 offset: 8 * sb with: (ir node: nd b) reg asInt32]]].
 	x := self src: nd a into: self scratchA.
-	nd op asInt32 = O_CLASSIS ifTrue: [^self emitClassTest: x class: nd aux asUInt64].
-	nd op asInt32 = O_BOTHINT ifTrue: [
+	op = O_CLASSIS ifTrue: [^self emitClassTest: x class: nd aux asUInt64].
+	op = O_BOTHINT ifTrue: [
 		y := self src: nd b into: self scratchB.
 		asm and: X16 with: x with: y.
-		asm and: X16 with: X16 imm: 1.
-		^asm cmp: X16 imm: 1].
-	((ir node: nd b) op asInt32 = O_CONST and: [(self isInt: (ir node: nd b) aux asUInt64) and: [(ir node: nd b) aux between: -4095 and: 4095]])
+		^asm tst: X16 imm: 1].
+	((ir node: nd b) op asInt32 = O_CONST and: [((ir node: nd b) aux bitAnd: 7) ~= 0 and: [
+		asm isX64
+			ifTrue: [(ir node: nd b) aux between: -16r7FFFFFFF and: 16r7FFFFFFF]
+			ifFalse: [(self isInt: (ir node: nd b) aux asUInt64) and: [(ir node: nd b) aux between: -4095 and: 4095]]]])
 		ifTrue: [
 			(ir node: nd b) aux >= 0
 				ifTrue: [asm cmp: x imm: (ir node: nd b) aux]
 				ifFalse: [asm cmn: x imm: (ir node: nd b) aux negated]]
 		ifFalse: [
+			asm isX64 ifTrue: [
+				(asm isPhys: x) ifTrue: [
+					sb := self slotOperandOf: nd b.
+					sb >= 0 ifTrue: [^asm cmp: x withWordAt: X20 offset: 8 * sb]]].
 			y := self src: nd b into: self scratchB.
 			asm cmp: x with: y]
 !
@@ -1078,17 +1141,26 @@ emitByteStoreX64: n object: x label: s
 	asm strb: W16 base: x index: X17 offset: (self indexDisplacementOf: n)
 !
 emitIndexLoad: n
-	| nd x r ek i |
+	| nd x r ek i off |
 	nd := ir node: n.
 	ek := nd aux asInt32.
-	(asm isX64 not and: [ek = E_PTR and: [(nd flags bitAnd: NF_NOBOUNDS) ~= 0 and: [nd aux2 between: 0 and: 31]]]) ifTrue: [
-		"Index i is tagged as 2i+1. (2i+1)*4 + 4 + 8*fixed = 16 + 8*(fixed+i-1). The displacement fits LDUR's signed imm9."
+	(ek = E_PTR and: [(nd flags bitAnd: NF_NOBOUNDS) ~= 0 and: [asm isX64 or: [nd aux2 between: 0 and: 31]]]) ifTrue: [
+		"Index i is tagged as 2i+1. (2i+1)*4 + 4 + 8*fixed = 16 + 8*(fixed+i-1)."
 		x := self src: nd a into: self scratchA.
-		i := self src: nd b into: self scratchB.
 		r := self dst: n.
+		((ir node: nd b) op asInt32 = O_CONST and: [self isInt: (ir node: nd b) aux asUInt64]) ifTrue: [
+			off := 16 + (8 * (nd aux2 + (self intVal: (ir node: nd b) aux asUInt64) - 1)).
+			(asm isX64 ifTrue: [asm fitsImm32: off] ifFalse: [off between: 0 and: 32760]) ifTrue: [
+				asm comment: 'within bounds: constant pointer index'.
+				asm ldr: r base: x offset: off.
+				^self def: n from: r]].
+		i := self src: nd b into: self scratchB.
 		asm comment: 'within bounds: checked once before the loop; address from tagged pointer index'.
-		asm add: X17 with: x with: i shift: SHIFT_LSL amount: 2.
-		asm ldur: r base: X17 offset: 4 + (8 * nd aux2).
+		asm isX64
+			ifTrue: [asm ldr: r base: x index: i shift: 2 offset: 4 + (8 * nd aux2)]
+			ifFalse: [
+				asm add: X17 with: x with: i shift: SHIFT_LSL amount: 2.
+				asm ldur: r base: X17 offset: 4 + (8 * nd aux2)].
 		^self def: n from: r].
 	x := self emitIndexCheck: n.
 	asm isX64 ifTrue: [
@@ -1099,9 +1171,7 @@ emitIndexLoad: n
 			^self def: n from: r].
 		asm ldrb: W16 base: x index: X17 offset: (self indexDisplacementOf: n).
 		ek = E_BYTE
-			ifTrue: [
-				asm lsl: X16 with: X16 imm: 1.
-				asm orr: r with: X16 imm: 1]
+			ifTrue: [asm leaTagSmi: r from: X16]
 			ifFalse: [
 				asm lsl: X16 with: X16 imm: 3.
 				asm orr: r with: X16 imm: 2].
@@ -1123,14 +1193,28 @@ emitIndexLoad: n
 !
 emitIndexStore: n
 	"The value: a SmallInteger 0-255 into bytes, a Character below 256 into a string, any oop into pointers (with the store barrier); an immutable object deoptimizes."
-	| nd x v ek s done check slow |
+	| nd x v ek s i |
 	nd := ir node: n.
 	ek := nd aux asInt32.
 	s := self deoptLabelFor: n.
+	asm isX64 ifTrue: [
+		(ek = E_PTR and: [(nd flags bitAnd: NF_NOBOUNDS) ~= 0]) ifTrue: [
+			x := self src: nd a into: self scratchA.
+			i := self src: nd b into: X17.
+			(nd flags bitAnd: NF_MUTABLE) = 0 ifTrue: [
+				asm testByteAt: x offset: 7 imm: 16r08.
+				asm b: s if: COND_NE].
+			v := self src: nd c into: self scratchB.
+			asm comment: 'within bounds: checked once before the loop; store from tagged pointer index'.
+			asm str: v base: x index: i shift: 2 offset: 4 + (8 * nd aux2).
+			^self emitBarrier: n object: x value: v node: nd c]].
 	x := self emitIndexCheck: n.
 	(nd flags bitAnd: NF_MUTABLE) = 0 ifTrue: [
-		asm ldr: X16 base: x offset: 0.
-		asm tst: X16 imm: H_IMMUTABLE.
+		asm isX64
+			ifTrue: [asm testByteAt: x offset: 7 imm: 16r08]
+			ifFalse: [
+				asm ldr: X16 base: x offset: 0.
+				asm tst: X16 imm: H_IMMUTABLE].
 		asm b: s if: COND_NE].
 	(asm isX64 and: [ek ~= E_PTR]) ifTrue: [^self emitByteStoreX64: n object: x label: s].
 	asm isX64 ifFalse: [
@@ -1160,30 +1244,7 @@ emitIndexStore: n
 	asm isX64
 		ifTrue: [asm str: v base: x index: X17 shift: 3 offset: (self indexDisplacementOf: n)]
 		ifFalse: [asm str: v base: X16 offset: 0].
-	(ir node: nd c) op asInt32 = O_CONST ifTrue: [
-		(((ir node: nd c) aux bitAnd: 7) ~= 0 or: [(self isYoung: (ir node: nd c) aux asUInt64) not]) ifTrue: [^self]].
-	done := asm newLabel.
-	check := asm newLabel.
-	slow := self out: OUT_BARRIER node: n index: (x bitOr: v << 8).
-	(cgOuts + (cgOutCount - 1)) resume: done.
-	asm comment: 'store barrier'.
-	asm tst: v imm: 7.
-	asm b: done if: COND_NE.
-	asm ldr: X16 base: X22 offset: self youngLoOffset.
-	asm cmp: v with: X16.
-	asm b: done if: COND_LO.
-	asm ldr: X17 base: X22 offset: self youngHiOffset.
-	asm cmp: v with: X17.
-	asm b: done if: COND_HS.
-	asm cmp: x with: X16.
-	asm b: check if: COND_LO.
-	asm cmp: x with: X17.
-	asm b: done if: COND_LO.
-	asm bind: check.
-	asm ldr: X16 base: x offset: 0.
-	asm tst: X16 imm: H_REMEMBERED.
-	asm b: slow if: COND_EQ.
-	asm bind: done
+	self emitBarrier: n object: x value: v node: nd c
 !
 emitClassTest: x class: cls
 	"Flags EQ if x's class is cls (no branch: a tagged x reads a word of the JitState instead of a class)."
@@ -1199,31 +1260,53 @@ emitClassTest: x class: cls
 	asm tst: x imm: 7.
 	asm csel: X16 with: x with: X22 cond: COND_EQ.
 	asm ldr: X16 base: X16 offset: 8.
-	self loadConstant: cls into: X17.
-	asm cmp: X16 with: X17
+	asm isX64
+		ifTrue: [asm cmp: X16 withWordAtLabel: (cgPoolLabels at: (self poolIndexOf: cls))]
+		ifFalse: [
+			self loadConstant: cls into: X17.
+			asm cmp: X16 with: X17]
 !
 emitAddSub: n
-	| nd x y c isAdd s checked |
+	| nd x y r c absC isAdd s checked |
 	nd := ir node: n.
 	"no overflow check where the operands' ranges rule it out"
 	checked := (nd flags bitAnd: NF_INRANGE) = 0.
 	checked ifTrue: [s := self deoptLabelFor: n].
 	isAdd := nd op asInt32 = O_IADD.
 	x := self src: nd a into: self scratchA.
-	((ir node: nd b) op asInt32 = O_CONST and: [((ir node: nd b) aux asUInt64 - 1) asInt64 between: -4095 and: 4095])
+	r := self dst: n.
+	((ir node: nd b) op asInt32 = O_CONST and: [
+		c := ((ir node: nd b) aux asUInt64 - 1) asInt64.
+		asm isX64 ifTrue: [c between: -16r7FFFFFFF and: 16r7FFFFFFF] ifFalse: [c between: -4095 and: 4095]])
 		ifTrue: [
-			c := ((ir node: nd b) aux asUInt64 - 1) asInt64.
-			(isAdd = (c >= 0))
-				ifTrue: [asm adds: X16 with: x imm: (c < 0 ifTrue: [c negated] ifFalse: [c])]
-				ifFalse: [asm subs: X16 with: x imm: (c < 0 ifTrue: [c negated] ifFalse: [c])]]
+			absC := c < 0 ifTrue: [c negated] ifFalse: [c].
+			checked
+				ifTrue: [
+					(isAdd = (c >= 0))
+						ifTrue: [asm adds: r with: x imm: absC]
+						ifFalse: [asm subs: r with: x imm: absC]]
+				ifFalse: [
+					(isAdd = (c >= 0))
+						ifTrue: [asm add: r with: x imm: absC]
+						ifFalse: [asm sub: r with: x imm: absC]]]
 		ifFalse: [
 			y := self src: nd b into: self scratchB.
+			asm isX64 ifTrue: [
+				(checked not and: [isAdd and: [(asm isPhys: x) and: [asm isPhys: y]]]) ifTrue: [
+					asm lea: r base: x index: y disp: -1.
+					^self def: n from: r]].
 			asm sub: X17 with: y imm: 1.
-			isAdd
-				ifTrue: [asm adds: X16 with: x with: X17]
-				ifFalse: [asm subs: X16 with: x with: X17]].
+			checked
+				ifTrue: [
+					isAdd
+						ifTrue: [asm adds: r with: x with: X17]
+						ifFalse: [asm subs: r with: x with: X17]]
+				ifFalse: [
+					isAdd
+						ifTrue: [asm add: r with: x with: X17]
+						ifFalse: [asm sub: r with: x with: X17]]].
 	checked ifTrue: [asm b: s if: COND_VS].
-	self def: n from: X16
+	self def: n from: r
 !
 emitDivShift: n
 	"SmallInteger modulo and division (floored, aux 1 truncated: rem: quo:, aux 2 exact: /, a remainder deoptimizes; a zero divisor deoptimizes; \\ by a divisor that turns out a positive power of two: a mask) and bitShift: (a result that does not fit deoptimizes)."
@@ -1320,8 +1403,11 @@ emitDivTail: n done: done floored: floored
 	asm bind: done.
 	op = O_IMOD
 		ifTrue: [
-			asm add: self scratchA with: self scratchA with: self scratchA.
-			asm orr: self scratchB with: self scratchA imm: 1]
+			asm isX64
+				ifTrue: [asm leaTagSmi: self scratchB from: self scratchA]
+				ifFalse: [
+					asm add: self scratchA with: self scratchA with: self scratchA.
+					asm orr: self scratchB with: self scratchA imm: 1]]
 		ifFalse: [
 			asm adds: self scratchB with: self scratchB with: self scratchB.
 			asm b: s if: COND_VS.
@@ -1470,41 +1556,53 @@ emitStore: n
 	v := self src: nd b into: self scratchB.
 	nd state >= 0 ifTrue: [
 		asm comment: 'immutable: the interpreter sends attemptToAssign:withIndex:'.
-		asm ldr: X16 base: o offset: 0.
-		asm tst: X16 imm: H_IMMUTABLE.
+		asm isX64
+			ifTrue: [asm testByteAt: o offset: 7 imm: 16r08]
+			ifFalse: [
+				asm ldr: X16 base: o offset: 0.
+				asm tst: X16 imm: H_IMMUTABLE].
 		asm b: s if: COND_NE].
 	asm str: v base: o offset: (self fieldOffset: nd aux).
-	self emitBarrier: n object: o value: v
+	self emitBarrier: n object: o value: v node: nd b
 !
-emitBarrier: n object: o value: v
-	"After storing n's value v into object o: the generational barrier (o and v not in X16, X17)."
-	| done slow check nd |
-	nd := ir node: n.
-	(ir node: nd b) op asInt32 = O_CONST ifTrue: [
-		(((ir node: nd b) aux bitAnd: 7) ~= 0 or: [(self isYoung: (ir node: nd b) aux asUInt64) not]) ifTrue: [^self]].
+emitBarrier: n object: o value: v node: val
+	"After storing val's value v into object o: the generational barrier (o and v not in X16, X17)."
+	| done slow vn |
+	vn := ir node: val.
+	vn op asInt32 = O_CONST ifTrue: [
+		((vn aux bitAnd: 7) ~= 0 or: [(self isYoung: vn aux asUInt64) not]) ifTrue: [^self]].
 	"immediates, Booleans, nil: never young"
-	((ir node: nd b) tkind asInt32 between: T_SMI and: T_NIL) ifTrue: [^self].
-	(ir node: nd b) tkind asInt32 = T_CHAR ifTrue: [^self].
+	(vn tkind asInt32 between: T_SMI and: T_NIL) ifTrue: [^self].
+	vn tkind asInt32 = T_CHAR ifTrue: [^self].
 	done := asm newLabel.
-	check := asm newLabel.
 	slow := self out: OUT_BARRIER node: n index: (o bitOr: v << 8).
 	(cgOuts + (cgOutCount - 1)) resume: done.
 	asm comment: 'store barrier: an immediate, an old value, a young object or a remembered one need nothing'.
 	asm tst: v imm: 7.
 	asm b: done if: COND_NE.
-	asm ldr: X16 base: X22 offset: self youngLoOffset.
-	asm cmp: v with: X16.
-	asm b: done if: COND_LO.
-	asm ldr: X17 base: X22 offset: self youngHiOffset.
-	asm cmp: v with: X17.
-	asm b: done if: COND_HS.
-	asm cmp: o with: X16.
-	asm b: check if: COND_LO.
-	asm cmp: o with: X17.
-	asm b: done if: COND_LO.
-	asm bind: check.
-	asm ldr: X16 base: o offset: 0.
-	asm tst: X16 imm: H_REMEMBERED.
+	asm isX64
+		ifTrue: [
+			asm mov: X16 with: v.
+			asm sub: X16 withStateWordAt: self youngLoOffset.
+			asm cmp: X16 withStateWordAt: self youngSizeOffset.
+			asm b: done if: COND_HS.
+			asm mov: X16 with: o.
+			asm sub: X16 withStateWordAt: self youngLoOffset.
+			asm cmp: X16 withStateWordAt: self youngSizeOffset.
+			asm b: done if: COND_LO.
+			asm testByteAt: o offset: 7 imm: 16r10]
+		ifFalse: [
+			asm ldr: X16 base: X22 offset: self youngLoOffset.
+			asm sub: X16 with: v with: X16.
+			asm ldr: X17 base: X22 offset: self youngSizeOffset.
+			asm cmp: X16 with: X17.
+			asm b: done if: COND_HS.
+			asm ldr: X16 base: X22 offset: self youngLoOffset.
+			asm sub: X16 with: o with: X16.
+			asm cmp: X16 with: X17.
+			asm b: done if: COND_LO.
+			asm ldr: X16 base: o offset: 0.
+			asm tst: X16 imm: H_REMEMBERED].
 	asm b: slow if: COND_EQ.
 	asm bind: done
 !
@@ -1538,7 +1636,7 @@ emitOuterTemp: n
 			asm bind: done.
 			^self def: n from: r].
 	asm str: v base: self scratchB offset: (self fieldOffset: CTX_FIXED + nd aux2).
-	self emitBarrier: n object: self scratchB value: v.
+	self emitBarrier: n object: self scratchB value: v node: nd b.
 	asm b: done.
 	asm bind: married.
 	asm ldr: X16 base: X22 offset: self framesOffset.
@@ -1567,7 +1665,7 @@ emitOuterTemp: n value: v
 		ifTrue: [asm ldr: r base: self scratchB offset: (self fieldOffset: CTX_FIXED + nd aux2)]
 		ifFalse: [
 			asm str: v base: self scratchB offset: (self fieldOffset: CTX_FIXED + nd aux2).
-			self emitBarrier: n object: self scratchB value: v].
+			self emitBarrier: n object: self scratchB value: v node: nd b].
 	asm b: done.
 	asm bind: married.
 	asm sub: X16 with: x imm: 1.
@@ -1715,8 +1813,11 @@ emitSend: n
 		asm tst: X0 imm: 7.
 		asm b: lazy if: COND_NE.
 		asm ldr: X16 base: X0 offset: 8.
-		self loadConstant: nd tcls into: X17.
-		asm cmp: X16 with: X17.
+		asm isX64
+			ifTrue: [asm cmp: X16 withWordAtLabel: (cgPoolLabels at: (self poolIndexOf: nd tcls))]
+			ifFalse: [
+				self loadConstant: nd tcls into: X17.
+				asm cmp: X16 with: X17].
 		asm b: lazy if: COND_NE].
 	(site notNull or: [(nd flags bitAnd: NF_ALLOC) ~= 0]) ifTrue: [
 		"An interrupt requested by the native call or result boxing is taken after it."
@@ -1918,14 +2019,21 @@ emitReplace: n slow: slow done: done
 	s = 3 ifTrue: [
 		asm comment: 'young or remembered'.
 		young := asm newLabel.
-		old := asm newLabel.
-		asm ldr: X16 base: X22 offset: self youngLoOffset.
-		asm cmp: d with: X16.
-		asm b: old if: COND_LO.
-		asm ldr: X16 base: X22 offset: self youngHiOffset.
-		asm cmp: d with: X16.
-		asm b: young if: COND_LO.
-		asm bind: old.
+		asm isX64
+			ifTrue: [
+				asm mov: X16 with: d.
+				asm sub: X16 withStateWordAt: self youngLoOffset.
+				asm cmp: X16 withStateWordAt: self youngSizeOffset.
+				asm b: young if: COND_LO]
+			ifFalse: [
+				old := asm newLabel.
+				asm ldr: X16 base: X22 offset: self youngLoOffset.
+				asm cmp: d with: X16.
+				asm b: old if: COND_LO.
+				asm ldr: X16 base: X22 offset: self youngHiOffset.
+				asm cmp: d with: X16.
+				asm b: young if: COND_LO.
+				asm bind: old].
 		asm tst: self scratchB imm: H_REMEMBERED.
 		asm b: fail if: COND_EQ.
 		asm bind: young].

@@ -961,7 +961,7 @@ assertAffineOverflowShapeOf: selector preheader: expected body: body
 	self assert: overflow - preheader equals: body
 !
 testUncheckedPointerLoadAddressing
-	"A bounds-hoisted Array scan uses the tagged index on arm64; x86 still untags it and uses its indexed memory operand."
+	"A bounds-hoisted Array scan uses the tagged index directly on both arm64 and x86-64."
 	| o a listing lines k |
 	Smalltalk vm jitParameters: #(nil '-eager' nil nil).
 	self define: 'checksumTagged: x to: n | s | s := 0. 1 to: n do: [:i | s := s + (x at: i)]. ^s'.
@@ -978,13 +978,10 @@ testUncheckedPointerLoadAddressing
 	lines := listing lines.
 	self isX64
 		ifTrue: [
-			self deny: (listing includesSubstring: 'address from tagged pointer index').
-			k := lines findFirst: [:line | line includesSubstring: 'within bounds: checked once before the loop'].
+			k := lines findFirst: [:line | line includesSubstring: 'address from tagged pointer index'].
 			self assert: k > 0.
-			"The note may attach to an operand move before the shift."
-			((lines at: k) includesSubstring: 'sar ') ifFalse: [k := k + 1].
-			self assert: ((lines at: k) includesSubstring: 'sar ').
-			self assert: ((lines at: k + 1) includesSubstring: '*8+0x8]')]
+			self deny: ((lines at: k) includesSubstring: 'sar ').
+			self assert: ((lines at: k) includesSubstring: '*4+0x4]')]
 		ifFalse: [
 			k := lines findFirst: [:line | line includesSubstring: 'address from tagged pointer index'].
 			self assert: k > 0.

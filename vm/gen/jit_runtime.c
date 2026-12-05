@@ -2530,6 +2530,7 @@ static void refresh_state(void)
     state_block->frames = (uint64_t)frames;
     state_block->young_lo = young_lo;
     state_block->young_hi = young_hi;
+    state_block->young_size = young_hi - young_lo;
     state_block->array_class = cls_array;
     state_block->point_class = cls_point;
     state_block->stack_limit_normal = (uint64_t)(cstack + CSTACK_SLOTS) - 8216ULL;

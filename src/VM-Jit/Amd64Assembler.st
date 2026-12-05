@@ -141,6 +141,22 @@ emit64: aValue
 alignTo: n
 	"int3 up to a multiple of n (a power of 2) of the address: before data that wants it (not past a full buffer)."
 	[(asmPc bitAnd: n - 1) ~= 0 and: [asmError = ASM_OK]] whileTrue: [self emitBytes: 16rCC count: 1]
+!
+alignCodeTo: n
+	"Canonical multi-byte NOPs up to a multiple of n (a power of 2) of the address."
+	| rem k |
+	rem := ((0 asUInt64 - asmPc) bitAnd: (n - 1) asUInt64) asInt64.
+	[rem > 0 and: [asmError = ASM_OK]] whileTrue: [
+		k := rem min: 8.
+		k = 1 ifTrue: [self emitBytes: 16r90 count: 1].
+		k = 2 ifTrue: [self emitBytes: 16r9066 count: 2].
+		k = 3 ifTrue: [self emitBytes: 16r001F0F count: 3].
+		k = 4 ifTrue: [self emitBytes: 16r00401F0F count: 4].
+		k = 5 ifTrue: [self emitBytes: 16r0000441F0F count: 5].
+		k = 6 ifTrue: [self emitBytes: 16r0000441F0F66 count: 6].
+		k = 7 ifTrue: [self emitBytes: 16r00000000801F0F count: 7].
+		k = 8 ifTrue: [self emitBytes: 16r00000000841F0F count: 8].
+		rem := rem - k]
 ! !
 
 !Amd64Assembler methodsFor: 'labels'!
@@ -794,6 +810,55 @@ decrement32At: address
 	"sub dword [address], 1 (pc-relative): the flags of the subtraction."
 	self op: 16r83 len: 1 pre: 0 w: 0 reg: 5 target: address imm: 1 isz: 1.
 	self setFlags: X64_FL_SUB
+!
+testByteAt: rb offset: off imm: v
+	"test byte [rb + off], imm8: macro-fuses with jz/jnz without loading a header word."
+	self op: 16rF6 len: 1 pre: 0 w: 0 reg: 0 base: (self gpr: rb) disp: off imm: v isz: 1 byte: false.
+	self setFlags: X64_FL_LOGIC
+!
+sub: rn withStateWordAt: off
+	"sub rn, [JitState + off] (pc-relative): rn := rn - word."
+	self op: 16r2B len: 1 pre: 0 w: 1 reg: (self gpr: rn) target: asmState + off asUInt64 imm: 0 isz: 0.
+	self setFlags: X64_FL_SUB
+!
+cmp: rn withWordAtLabel: aLabel
+	"cmp rn, [rip + aLabel]: the flags of rn - the pool word at aLabel."
+	self op: 16r3B len: 1 pre: 0 w: 1 reg: (self gpr: rn) label: aLabel.
+	self setFlags: X64_FL_SUB
+!
+cmpWordAt: rb offset: off with: rn
+	"cmp [rb + off], rn: the flags of the word - rn."
+	self op: 16r39 len: 1 pre: 0 w: 1 reg: (self gpr: rn) base: (self gpr: rb) disp: off imm: 0 isz: 0 byte: false.
+	self setFlags: X64_FL_SUB
+!
+cmpWordAt: rb offset: off imm: v
+	"cmp qword [rb + off], v (sign-extended imm32)."
+	(v between: -128 and: 127)
+		ifTrue: [self op: 16r83 len: 1 pre: 0 w: 1 reg: 7 base: (self gpr: rb) disp: off imm: v isz: 1 byte: false]
+		ifFalse: [self op: 16r81 len: 1 pre: 0 w: 1 reg: 7 base: (self gpr: rb) disp: off imm: v isz: 4 byte: false].
+	self setFlags: X64_FL_SUB
+!
+storeWordAt: rb offset: off imm: v
+	"mov qword [rb + off], v (sign-extended imm32)."
+	self op: 16rC7 len: 1 pre: 0 w: 1 reg: 0 base: (self gpr: rb) disp: off imm: v isz: 4 byte: false
+!
+leaTagSmi: rd from: rn
+	"lea rd, [rn + rn + 1]: tag an untagged integer as a SmallInteger in one instruction without touching flags."
+	self op: 16r8D len: 1 pre: 0 w: 1 reg: (self gpr: rd) base: (self gpr: rn) index: (self gpr: rn) scale: 0 disp: 1 byte: false
+!
+lea: rd base: rn index: rm disp: d
+	"lea rd, [rn + rm + d]: 3-operand add + constant without touching flags."
+	self op: 16r8D len: 1 pre: 0 w: 1 reg: (self gpr: rd) base: (self gpr: rn) index: (self gpr: rm) scale: 0 disp: d byte: false
+!
+alu: op rd: rd withWordAt: rb offset: off
+	"op rd, [rb + off] (03 add, 0B or, 23 and, 2B sub, 33 xor): fold a spilled slot into an ALU op."
+	self op: op len: 1 pre: 0 w: 1 reg: (self gpr: rd) base: (self gpr: rb) disp: off imm: 0 isz: 0 byte: false.
+	op = 16r03
+		ifTrue: [self setFlags: X64_FL_ADD]
+		ifFalse: [
+			op = 16r2B
+				ifTrue: [self setFlags: X64_FL_SUB]
+				ifFalse: [self setFlags: X64_FL_LOGIC]]
 ! !
 
 !Amd64Assembler methodsFor: 'moves'!
@@ -2417,6 +2482,8 @@ effect0F: op2 pre: pre rex: rex length: len mod: mod digit: digit reg: reg rm: r
 	<var: #index type: 'int64_t'>
 	<var: #disp type: 'int64_t'>
 	<returns: 'int64_t'>
+	"nop r/m (including 66 0F 1F ... canonical multi-byte NOPs)"
+	op2 = 16r1F ifTrue: [^self effect: len kind: ASM_EF_NONE reg: 255 reg: 255 offset: 0].
 	pre ~= 0 ifTrue: [
 		"movsd, movapd, cvtsi2sd, ucomisd, sqrtsd, addsd, mulsd, subsd, divsd, movq xmm: xmm registers and the flags"
 		(op2 = 16r10 or: [op2 = 16r28 or: [op2 = 16r2A or: [op2 = 16r2E or: [op2 = 16r51 or: [op2 = 16r58 or: [op2 = 16r59 or: [op2 = 16r5C or: [op2 = 16r5E or: [op2 = 16r6E]]]]]]]]]) ifTrue: [^self effect: len kind: ASM_EF_NONE reg: 255 reg: 255 offset: 0].
@@ -2438,8 +2505,6 @@ effect0F: op2 pre: pre rex: rex length: len mod: mod digit: digit reg: reg rm: r
 		digit = 4 ifTrue: [^self effect: len + 1 kind: ASM_EF_NONE reg: 255 reg: 255 offset: 0].
 		mod = 3 ifTrue: [^self effect: len + 1 kind: ASM_EF_WRITE reg: (self armOf: rm) reg: 255 offset: 0].
 		^self storeLength: len + 1 base: base].
-	"nop r/m"
-	op2 = 16r1F ifTrue: [^self effect: len kind: ASM_EF_NONE reg: 255 reg: 255 offset: 0].
 	^0
 !
 shortJumpAt: address length: len conditional: aBoolean

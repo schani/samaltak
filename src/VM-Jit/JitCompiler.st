@@ -59,6 +59,9 @@ youngLoOffset
 youngHiOffset
 	^self cCoerce: ((self cCoerce: 0 to: 'JitState *') fieldAddress: #youngHi) to: 'int64_t'
 !
+youngSizeOffset
+	^self cCoerce: ((self cCoerce: 0 to: 'JitState *') fieldAddress: #youngSize) to: 'int64_t'
+!
 arrayClassOffset
 	^self cCoerce: ((self cCoerce: 0 to: 'JitState *') fieldAddress: #arrayClass) to: 'int64_t'
 !

@@ -8,6 +8,7 @@ static int32_t ra_bucket[16384];
 static int32_t ra_bucket_next[16384];
 static int32_t ra_cost[16384];
 static int32_t ra_free_regs[36];
+static int8_t ra_hint[16384];
 static uint64_t ra_live_arena[1048576];
 static int32_t ra_live_in;
 static int32_t ra_live_out;
@@ -257,90 +258,101 @@ static void build_intervals(void)
     int64_t weight;
     int32_t n;
     opt_node *nd;
+    int32_t op;
     int32_t pos_3;
     bool r_is_value_3;
     opt_node *nd_7;
     opt_node *nd_6;
     bool r_is_value_4;
     opt_node *nd_8;
+    int32_t i_3;
+    int32_t n_2;
+    bool r_is_value_5;
+    opt_node *nd_9;
+    int32_t i_4;
+    int32_t i_5;
+    int32_t n_3;
+    bool r_is_value_6;
+    opt_node *nd_10;
     int32_t e;
     int64_t k;
     int32_t b_2;
     opt_block *p;
     int32_t pos_4;
-    bool r_is_value_5;
-    opt_node *nd_10;
-    opt_node *nd_9;
-    int64_t i_3;
-    int32_t v_3;
-    int32_t pos_5;
-    bool r_is_value_6;
+    bool r_is_value_7;
     opt_node *nd_12;
     opt_node *nd_11;
+    int64_t i_6;
+    int32_t v_3;
+    int32_t pos_5;
+    bool r_is_value_8;
+    opt_node *nd_14;
+    opt_node *nd_13;
     int32_t b_3;
     int64_t r_loop_depth_of_2;
     int64_t d_2;
     int32_t l_2;
-    int64_t i_4;
+    int64_t i_7;
     int32_t v_4;
     int64_t w_2;
-    bool r_is_value_7;
-    opt_node *nd_13;
+    bool r_is_value_9;
+    opt_node *nd_15;
     int32_t v_5;
     int32_t pos_6;
-    bool r_is_value_8;
-    opt_node *nd_15;
-    opt_node *nd_14;
-    int32_t v_6;
-    int32_t pos_7;
-    bool r_is_value_9;
+    bool r_is_value_10;
     opt_node *nd_17;
     opt_node *nd_16;
-    int32_t v_7;
-    int32_t pos_8;
-    bool r_is_value_10;
+    int32_t v_6;
+    int32_t pos_7;
+    bool r_is_value_11;
     opt_node *nd_19;
     opt_node *nd_18;
-    int32_t j;
-    int32_t i_5;
-    int32_t v_8;
-    int32_t pos_9;
-    bool r_is_value_11;
+    int32_t v_7;
+    int32_t pos_8;
+    bool r_is_value_12;
     opt_node *nd_21;
     opt_node *nd_20;
-    int32_t v_9;
-    bool r_is_value_12;
-    opt_node *nd_22;
-    int32_t v_10;
+    int32_t j;
+    int32_t i_8;
+    int32_t v_8;
+    int32_t pos_9;
     bool r_is_value_13;
     opt_node *nd_23;
-    int32_t v_11;
+    opt_node *nd_22;
+    int32_t v_9;
     bool r_is_value_14;
     opt_node *nd_24;
-    int32_t j_2;
-    int32_t i_6;
-    int32_t v_12;
+    int32_t v_10;
     bool r_is_value_15;
     opt_node *nd_25;
+    int32_t v_11;
+    bool r_is_value_16;
+    opt_node *nd_26;
+    int32_t j_2;
+    int32_t i_9;
+    int32_t v_12;
+    bool r_is_value_17;
+    opt_node *nd_27;
     bool r_is_safepoint;
-    int32_t op;
+    int32_t op_2;
     int32_t after;
     int32_t s;
     opt_state *st;
     int32_t j_3;
-    int32_t i_7;
+    int32_t i_10;
     int32_t v_13;
-    bool r_is_value_16;
-    opt_node *nd_27;
-    opt_node *nd_26;
+    bool r_is_value_18;
+    opt_node *nd_29;
+    opt_node *nd_28;
     int64_t r_closure_of_state;
     int32_t a;
     int32_t c;
     int64_t v_14;
-    bool r_is_value_17;
-    opt_node *nd_29;
-    opt_node *nd_28;
+    bool r_is_value_19;
+    opt_node *nd_31;
+    opt_node *nd_30;
     for (i = 0; i <= opt_node_count - 1; i++) {
+        ra_hint[i] = -1;
         ra_cost[i] = 0;
     }
     for (i_2 = 0; i_2 <= ps_order_count - 1; i_2++) {
@@ -413,6 +425,7 @@ exit_is_value_2:;
         n = bl->first;
         while (n >= 0) {
             nd = opt_nodes + n;
+            op = (int32_t)nd->op;
             pos_3 = nd->pos;
             if (!({
     if (n < 0) {
@@ -444,7 +457,45 @@ exit_is_value_4:;
     r_is_value_4; })) {
                 ra_cost[n] = ra_cost[n] + weight;
             }
-            if ((int32_t)nd->op == O_PHI) {
+            if (op == O_PARAM) {
+                if (nd->aux == -1) {
+                    ra_hint[n] = 0;
+                }
+            }
+            if ((op == O_SEND) || (op == O_CALL)) {
+                ra_hint[n] = 0;
+                if ((nd->nargs > 0) && ({
+    i_3 = nd->args;
+    n_2 = opt_operands[i_3];
+    ({
+    if (n_2 < 0) {
+        r_is_value_5 = false;
+        goto exit_is_value_5;
+    }
+    nd_9 = opt_nodes + n_2;
+    r_is_value_5 = (nd_9->block >= 0) && (((int32_t)nd_9->rep != R_NONE) && (((int32_t)nd_9->op != O_CONST) && (((int32_t)nd_9->op != O_CLOSURE) && (((int32_t)nd_9->op != O_HOMESLOT) && ((nd_9->flags & NF_DEAD) == 0)))));
+exit_is_value_5:;
+    r_is_value_5; }) && ({
+    i_4 = nd->args;
+    ra_hint[opt_operands[i_4]] < 0; }); })) {
+                    i_5 = nd->args;
+                    ra_hint[opt_operands[i_5]] = 0;
+                }
+            }
+            if ((op == O_RETURN) && ({
+    n_3 = nd->a;
+    ({
+    if (n_3 < 0) {
+        r_is_value_6 = false;
+        goto exit_is_value_6;
+    }
+    nd_10 = opt_nodes + n_3;
+    r_is_value_6 = (nd_10->block >= 0) && (((int32_t)nd_10->rep != R_NONE) && (((int32_t)nd_10->op != O_CONST) && (((int32_t)nd_10->op != O_CLOSURE) && (((int32_t)nd_10->op != O_HOMESLOT) && ((nd_10->flags & NF_DEAD) == 0)))));
+exit_is_value_6:;
+    r_is_value_6; }) && (ra_hint[nd->a] < 0); })) {
+                ra_hint[nd->a] = 0;
+            }
+            if (op == O_PHI) {
                 e = bl->preds;
                 k = 0;
                 while (e >= 0) {
@@ -453,43 +504,43 @@ exit_is_value_4:;
                     pos_4 = p->to - 1;
                     if (!({
     if (n < 0) {
-        r_is_value_5 = false;
-        goto exit_is_value_5;
+        r_is_value_7 = false;
+        goto exit_is_value_7;
     }
-    nd_10 = opt_nodes + n;
-    r_is_value_5 = (nd_10->block >= 0) && (((int32_t)nd_10->rep != R_NONE) && (((int32_t)nd_10->op != O_CONST) && (((int32_t)nd_10->op != O_CLOSURE) && (((int32_t)nd_10->op != O_HOMESLOT) && ((nd_10->flags & NF_DEAD) == 0)))));
-exit_is_value_5:;
-    r_is_value_5; })) {
+    nd_12 = opt_nodes + n;
+    r_is_value_7 = (nd_12->block >= 0) && (((int32_t)nd_12->rep != R_NONE) && (((int32_t)nd_12->op != O_CONST) && (((int32_t)nd_12->op != O_CLOSURE) && (((int32_t)nd_12->op != O_HOMESLOT) && ((nd_12->flags & NF_DEAD) == 0)))));
+exit_is_value_7:;
+    r_is_value_7; })) {
                         goto exit_extend_4;
                     }
-                    nd_9 = opt_nodes + n;
-                    if (pos_4 < nd_9->lstart) {
-                        nd_9->lstart = pos_4;
+                    nd_11 = opt_nodes + n;
+                    if (pos_4 < nd_11->lstart) {
+                        nd_11->lstart = pos_4;
                     }
-                    if (pos_4 > nd_9->lend) {
-                        nd_9->lend = pos_4;
+                    if (pos_4 > nd_11->lend) {
+                        nd_11->lend = pos_4;
                     }
                 exit_extend_4:;
-                    i_3 = nd->args + k;
-                    v_3 = opt_operands[i_3];
+                    i_6 = nd->args + k;
+                    v_3 = opt_operands[i_6];
                     pos_5 = p->to - 1;
                     if (!({
     if (v_3 < 0) {
-        r_is_value_6 = false;
-        goto exit_is_value_6;
+        r_is_value_8 = false;
+        goto exit_is_value_8;
     }
-    nd_12 = opt_nodes + v_3;
-    r_is_value_6 = (nd_12->block >= 0) && (((int32_t)nd_12->rep != R_NONE) && (((int32_t)nd_12->op != O_CONST) && (((int32_t)nd_12->op != O_CLOSURE) && (((int32_t)nd_12->op != O_HOMESLOT) && ((nd_12->flags & NF_DEAD) == 0)))));
-exit_is_value_6:;
-    r_is_value_6; })) {
+    nd_14 = opt_nodes + v_3;
+    r_is_value_8 = (nd_14->block >= 0) && (((int32_t)nd_14->rep != R_NONE) && (((int32_t)nd_14->op != O_CONST) && (((int32_t)nd_14->op != O_CLOSURE) && (((int32_t)nd_14->op != O_HOMESLOT) && ((nd_14->flags & NF_DEAD) == 0)))));
+exit_is_value_8:;
+    r_is_value_8; })) {
                         goto exit_extend_5;
                     }
-                    nd_11 = opt_nodes + v_3;
-                    if (pos_5 < nd_11->lstart) {
-                        nd_11->lstart = pos_5;
+                    nd_13 = opt_nodes + v_3;
+                    if (pos_5 < nd_13->lstart) {
+                        nd_13->lstart = pos_5;
                     }
-                    if (pos_5 > nd_11->lend) {
-                        nd_11->lend = pos_5;
+                    if (pos_5 > nd_13->lend) {
+                        nd_13->lend = pos_5;
                     }
                 exit_extend_5:;
                     b_3 = (opt_edges + e)->from;
@@ -502,18 +553,18 @@ exit_is_value_6:;
     }
     r_loop_depth_of_2 = d_2;
     r_loop_depth_of_2; });
-                    i_4 = nd->args + k;
-                    v_4 = opt_operands[i_4];
+                    i_7 = nd->args + k;
+                    v_4 = opt_operands[i_7];
                     w_2 = 1LL << (3 * (depth < 3 ? depth : 3));
                     if (({
     if (v_4 < 0) {
-        r_is_value_7 = false;
-        goto exit_is_value_7;
+        r_is_value_9 = false;
+        goto exit_is_value_9;
     }
-    nd_13 = opt_nodes + v_4;
-    r_is_value_7 = (nd_13->block >= 0) && (((int32_t)nd_13->rep != R_NONE) && (((int32_t)nd_13->op != O_CONST) && (((int32_t)nd_13->op != O_CLOSURE) && (((int32_t)nd_13->op != O_HOMESLOT) && ((nd_13->flags & NF_DEAD) == 0)))));
-exit_is_value_7:;
-    r_is_value_7; })) {
+    nd_15 = opt_nodes + v_4;
+    r_is_value_9 = (nd_15->block >= 0) && (((int32_t)nd_15->rep != R_NONE) && (((int32_t)nd_15->op != O_CONST) && (((int32_t)nd_15->op != O_CLOSURE) && (((int32_t)nd_15->op != O_HOMESLOT) && ((nd_15->flags & NF_DEAD) == 0)))));
+exit_is_value_9:;
+    r_is_value_9; })) {
                         ra_cost[v_4] = ra_cost[v_4] + w_2;
                     }
                     k = k + 1;
@@ -525,21 +576,21 @@ exit_is_value_7:;
                     pos_6 = nd->pos;
                     if (!({
     if (v_5 < 0) {
-        r_is_value_8 = false;
-        goto exit_is_value_8;
+        r_is_value_10 = false;
+        goto exit_is_value_10;
     }
-    nd_15 = opt_nodes + v_5;
-    r_is_value_8 = (nd_15->block >= 0) && (((int32_t)nd_15->rep != R_NONE) && (((int32_t)nd_15->op != O_CONST) && (((int32_t)nd_15->op != O_CLOSURE) && (((int32_t)nd_15->op != O_HOMESLOT) && ((nd_15->flags & NF_DEAD) == 0)))));
-exit_is_value_8:;
-    r_is_value_8; })) {
+    nd_17 = opt_nodes + v_5;
+    r_is_value_10 = (nd_17->block >= 0) && (((int32_t)nd_17->rep != R_NONE) && (((int32_t)nd_17->op != O_CONST) && (((int32_t)nd_17->op != O_CLOSURE) && (((int32_t)nd_17->op != O_HOMESLOT) && ((nd_17->flags & NF_DEAD) == 0)))));
+exit_is_value_10:;
+    r_is_value_10; })) {
                         goto exit_extend_6;
                     }
-                    nd_14 = opt_nodes + v_5;
-                    if (pos_6 < nd_14->lstart) {
-                        nd_14->lstart = pos_6;
+                    nd_16 = opt_nodes + v_5;
+                    if (pos_6 < nd_16->lstart) {
+                        nd_16->lstart = pos_6;
                     }
-                    if (pos_6 > nd_14->lend) {
-                        nd_14->lend = pos_6;
+                    if (pos_6 > nd_16->lend) {
+                        nd_16->lend = pos_6;
                     }
                 exit_extend_6:;
                 }
@@ -548,68 +599,68 @@ exit_is_value_8:;
                     pos_7 = nd->pos;
                     if (!({
     if (v_6 < 0) {
-        r_is_value_9 = false;
-        goto exit_is_value_9;
+        r_is_value_11 = false;
+        goto exit_is_value_11;
     }
-    nd_17 = opt_nodes + v_6;
-    r_is_value_9 = (nd_17->block >= 0) && (((int32_t)nd_17->rep != R_NONE) && (((int32_t)nd_17->op != O_CONST) && (((int32_t)nd_17->op != O_CLOSURE) && (((int32_t)nd_17->op != O_HOMESLOT) && ((nd_17->flags & NF_DEAD) == 0)))));
-exit_is_value_9:;
-    r_is_value_9; })) {
+    nd_19 = opt_nodes + v_6;
+    r_is_value_11 = (nd_19->block >= 0) && (((int32_t)nd_19->rep != R_NONE) && (((int32_t)nd_19->op != O_CONST) && (((int32_t)nd_19->op != O_CLOSURE) && (((int32_t)nd_19->op != O_HOMESLOT) && ((nd_19->flags & NF_DEAD) == 0)))));
+exit_is_value_11:;
+    r_is_value_11; })) {
                         goto exit_extend_7;
                     }
-                    nd_16 = opt_nodes + v_6;
-                    if (pos_7 < nd_16->lstart) {
-                        nd_16->lstart = pos_7;
+                    nd_18 = opt_nodes + v_6;
+                    if (pos_7 < nd_18->lstart) {
+                        nd_18->lstart = pos_7;
                     }
-                    if (pos_7 > nd_16->lend) {
-                        nd_16->lend = pos_7;
+                    if (pos_7 > nd_18->lend) {
+                        nd_18->lend = pos_7;
                     }
                 exit_extend_7:;
                 }
-                if ((nd->c >= 0) && ((int32_t)nd->op != O_SEND)) {
+                if ((nd->c >= 0) && (op != O_SEND)) {
                     v_7 = nd->c;
                     pos_8 = nd->pos;
                     if (!({
     if (v_7 < 0) {
-        r_is_value_10 = false;
-        goto exit_is_value_10;
+        r_is_value_12 = false;
+        goto exit_is_value_12;
     }
-    nd_19 = opt_nodes + v_7;
-    r_is_value_10 = (nd_19->block >= 0) && (((int32_t)nd_19->rep != R_NONE) && (((int32_t)nd_19->op != O_CONST) && (((int32_t)nd_19->op != O_CLOSURE) && (((int32_t)nd_19->op != O_HOMESLOT) && ((nd_19->flags & NF_DEAD) == 0)))));
-exit_is_value_10:;
-    r_is_value_10; })) {
+    nd_21 = opt_nodes + v_7;
+    r_is_value_12 = (nd_21->block >= 0) && (((int32_t)nd_21->rep != R_NONE) && (((int32_t)nd_21->op != O_CONST) && (((int32_t)nd_21->op != O_CLOSURE) && (((int32_t)nd_21->op != O_HOMESLOT) && ((nd_21->flags & NF_DEAD) == 0)))));
+exit_is_value_12:;
+    r_is_value_12; })) {
                         goto exit_extend_8;
                     }
-                    nd_18 = opt_nodes + v_7;
-                    if (pos_8 < nd_18->lstart) {
-                        nd_18->lstart = pos_8;
+                    nd_20 = opt_nodes + v_7;
+                    if (pos_8 < nd_20->lstart) {
+                        nd_20->lstart = pos_8;
                     }
-                    if (pos_8 > nd_18->lend) {
-                        nd_18->lend = pos_8;
+                    if (pos_8 > nd_20->lend) {
+                        nd_20->lend = pos_8;
                     }
                 exit_extend_8:;
                 }
                 for (j = 0; j <= (int32_t)nd->nargs - 1; j++) {
-                    i_5 = nd->args + j;
-                    v_8 = opt_operands[i_5];
+                    i_8 = nd->args + j;
+                    v_8 = opt_operands[i_8];
                     pos_9 = nd->pos;
                     if (!({
     if (v_8 < 0) {
-        r_is_value_11 = false;
-        goto exit_is_value_11;
+        r_is_value_13 = false;
+        goto exit_is_value_13;
     }
-    nd_21 = opt_nodes + v_8;
-    r_is_value_11 = (nd_21->block >= 0) && (((int32_t)nd_21->rep != R_NONE) && (((int32_t)nd_21->op != O_CONST) && (((int32_t)nd_21->op != O_CLOSURE) && (((int32_t)nd_21->op != O_HOMESLOT) && ((nd_21->flags & NF_DEAD) == 0)))));
-exit_is_value_11:;
-    r_is_value_11; })) {
+    nd_23 = opt_nodes + v_8;
+    r_is_value_13 = (nd_23->block >= 0) && (((int32_t)nd_23->rep != R_NONE) && (((int32_t)nd_23->op != O_CONST) && (((int32_t)nd_23->op != O_CLOSURE) && (((int32_t)nd_23->op != O_HOMESLOT) && ((nd_23->flags & NF_DEAD) == 0)))));
+exit_is_value_13:;
+    r_is_value_13; })) {
                         goto exit_extend_9;
                     }
-                    nd_20 = opt_nodes + v_8;
-                    if (pos_9 < nd_20->lstart) {
-                        nd_20->lstart = pos_9;
+                    nd_22 = opt_nodes + v_8;
+                    if (pos_9 < nd_22->lstart) {
+                        nd_22->lstart = pos_9;
                     }
-                    if (pos_9 > nd_20->lend) {
-                        nd_20->lend = pos_9;
+                    if (pos_9 > nd_22->lend) {
+                        nd_22->lend = pos_9;
                     }
                 exit_extend_9:;
                 }
@@ -617,13 +668,13 @@ exit_is_value_11:;
                     v_9 = nd->a;
                     if (({
     if (v_9 < 0) {
-        r_is_value_12 = false;
-        goto exit_is_value_12;
+        r_is_value_14 = false;
+        goto exit_is_value_14;
     }
-    nd_22 = opt_nodes + v_9;
-    r_is_value_12 = (nd_22->block >= 0) && (((int32_t)nd_22->rep != R_NONE) && (((int32_t)nd_22->op != O_CONST) && (((int32_t)nd_22->op != O_CLOSURE) && (((int32_t)nd_22->op != O_HOMESLOT) && ((nd_22->flags & NF_DEAD) == 0)))));
-exit_is_value_12:;
-    r_is_value_12; })) {
+    nd_24 = opt_nodes + v_9;
+    r_is_value_14 = (nd_24->block >= 0) && (((int32_t)nd_24->rep != R_NONE) && (((int32_t)nd_24->op != O_CONST) && (((int32_t)nd_24->op != O_CLOSURE) && (((int32_t)nd_24->op != O_HOMESLOT) && ((nd_24->flags & NF_DEAD) == 0)))));
+exit_is_value_14:;
+    r_is_value_14; })) {
                         ra_cost[v_9] = ra_cost[v_9] + weight;
                     }
                 }
@@ -631,72 +682,72 @@ exit_is_value_12:;
                     v_10 = nd->b;
                     if (({
     if (v_10 < 0) {
-        r_is_value_13 = false;
-        goto exit_is_value_13;
+        r_is_value_15 = false;
+        goto exit_is_value_15;
     }
-    nd_23 = opt_nodes + v_10;
-    r_is_value_13 = (nd_23->block >= 0) && (((int32_t)nd_23->rep != R_NONE) && (((int32_t)nd_23->op != O_CONST) && (((int32_t)nd_23->op != O_CLOSURE) && (((int32_t)nd_23->op != O_HOMESLOT) && ((nd_23->flags & NF_DEAD) == 0)))));
-exit_is_value_13:;
-    r_is_value_13; })) {
+    nd_25 = opt_nodes + v_10;
+    r_is_value_15 = (nd_25->block >= 0) && (((int32_t)nd_25->rep != R_NONE) && (((int32_t)nd_25->op != O_CONST) && (((int32_t)nd_25->op != O_CLOSURE) && (((int32_t)nd_25->op != O_HOMESLOT) && ((nd_25->flags & NF_DEAD) == 0)))));
+exit_is_value_15:;
+    r_is_value_15; })) {
                         ra_cost[v_10] = ra_cost[v_10] + weight;
                     }
                 }
-                if ((nd->c >= 0) && ((int32_t)nd->op != O_SEND)) {
+                if ((nd->c >= 0) && (op != O_SEND)) {
                     v_11 = nd->c;
                     if (({
     if (v_11 < 0) {
-        r_is_value_14 = false;
-        goto exit_is_value_14;
+        r_is_value_16 = false;
+        goto exit_is_value_16;
     }
-    nd_24 = opt_nodes + v_11;
-    r_is_value_14 = (nd_24->block >= 0) && (((int32_t)nd_24->rep != R_NONE) && (((int32_t)nd_24->op != O_CONST) && (((int32_t)nd_24->op != O_CLOSURE) && (((int32_t)nd_24->op != O_HOMESLOT) && ((nd_24->flags & NF_DEAD) == 0)))));
-exit_is_value_14:;
-    r_is_value_14; })) {
+    nd_26 = opt_nodes + v_11;
+    r_is_value_16 = (nd_26->block >= 0) && (((int32_t)nd_26->rep != R_NONE) && (((int32_t)nd_26->op != O_CONST) && (((int32_t)nd_26->op != O_CLOSURE) && (((int32_t)nd_26->op != O_HOMESLOT) && ((nd_26->flags & NF_DEAD) == 0)))));
+exit_is_value_16:;
+    r_is_value_16; })) {
                         ra_cost[v_11] = ra_cost[v_11] + weight;
                     }
                 }
                 for (j_2 = 0; j_2 <= (int32_t)nd->nargs - 1; j_2++) {
-                    i_6 = nd->args + j_2;
-                    v_12 = opt_operands[i_6];
+                    i_9 = nd->args + j_2;
+                    v_12 = opt_operands[i_9];
                     if (({
     if (v_12 < 0) {
-        r_is_value_15 = false;
-        goto exit_is_value_15;
+        r_is_value_17 = false;
+        goto exit_is_value_17;
     }
-    nd_25 = opt_nodes + v_12;
-    r_is_value_15 = (nd_25->block >= 0) && (((int32_t)nd_25->rep != R_NONE) && (((int32_t)nd_25->op != O_CONST) && (((int32_t)nd_25->op != O_CLOSURE) && (((int32_t)nd_25->op != O_HOMESLOT) && ((nd_25->flags & NF_DEAD) == 0)))));
-exit_is_value_15:;
-    r_is_value_15; })) {
+    nd_27 = opt_nodes + v_12;
+    r_is_value_17 = (nd_27->block >= 0) && (((int32_t)nd_27->rep != R_NONE) && (((int32_t)nd_27->op != O_CONST) && (((int32_t)nd_27->op != O_CLOSURE) && (((int32_t)nd_27->op != O_HOMESLOT) && ((nd_27->flags & NF_DEAD) == 0)))));
+exit_is_value_17:;
+    r_is_value_17; })) {
                         ra_cost[v_12] = ra_cost[v_12] + weight;
                     }
                 }
                 after = ({
-    op = (int32_t)(opt_nodes + n)->op;
-    r_is_safepoint = (op == O_SEND) || ((op == O_CALL) || ((op == O_CHECKINT) || (op == O_MKARRAY)));
+    op_2 = (int32_t)(opt_nodes + n)->op;
+    r_is_safepoint = (op_2 == O_SEND) || ((op_2 == O_CALL) || ((op_2 == O_CHECKINT) || (op_2 == O_MKARRAY)));
     r_is_safepoint; }) ? nd->pos + 1 : nd->pos;
                 s = nd->state;
                 while (s >= 0) {
                     st = opt_states + s;
                     for (j_3 = 0; j_3 <= st->depth; j_3++) {
-                        i_7 = st->vals + j_3;
-                        v_13 = opt_operands[i_7];
+                        i_10 = st->vals + j_3;
+                        v_13 = opt_operands[i_10];
                         if (!({
     if (v_13 < 0) {
-        r_is_value_16 = false;
-        goto exit_is_value_16;
+        r_is_value_18 = false;
+        goto exit_is_value_18;
     }
-    nd_27 = opt_nodes + v_13;
-    r_is_value_16 = (nd_27->block >= 0) && (((int32_t)nd_27->rep != R_NONE) && (((int32_t)nd_27->op != O_CONST) && (((int32_t)nd_27->op != O_CLOSURE) && (((int32_t)nd_27->op != O_HOMESLOT) && ((nd_27->flags & NF_DEAD) == 0)))));
-exit_is_value_16:;
-    r_is_value_16; })) {
+    nd_29 = opt_nodes + v_13;
+    r_is_value_18 = (nd_29->block >= 0) && (((int32_t)nd_29->rep != R_NONE) && (((int32_t)nd_29->op != O_CONST) && (((int32_t)nd_29->op != O_CLOSURE) && (((int32_t)nd_29->op != O_HOMESLOT) && ((nd_29->flags & NF_DEAD) == 0)))));
+exit_is_value_18:;
+    r_is_value_18; })) {
                             goto exit_extend_10;
                         }
-                        nd_26 = opt_nodes + v_13;
-                        if (after < nd_26->lstart) {
-                            nd_26->lstart = after;
+                        nd_28 = opt_nodes + v_13;
+                        if (after < nd_28->lstart) {
+                            nd_28->lstart = after;
                         }
-                        if (after > nd_26->lend) {
-                            nd_26->lend = after;
+                        if (after > nd_28->lend) {
+                            nd_28->lend = after;
                         }
                     exit_extend_10:;
                     }
@@ -716,21 +767,21 @@ exit_closure_of_state:;
     r_closure_of_state; });
                     if (!({
     if (v_14 < 0) {
-        r_is_value_17 = false;
-        goto exit_is_value_17;
+        r_is_value_19 = false;
+        goto exit_is_value_19;
     }
-    nd_29 = opt_nodes + v_14;
-    r_is_value_17 = (nd_29->block >= 0) && (((int32_t)nd_29->rep != R_NONE) && (((int32_t)nd_29->op != O_CONST) && (((int32_t)nd_29->op != O_CLOSURE) && (((int32_t)nd_29->op != O_HOMESLOT) && ((nd_29->flags & NF_DEAD) == 0)))));
-exit_is_value_17:;
-    r_is_value_17; })) {
+    nd_31 = opt_nodes + v_14;
+    r_is_value_19 = (nd_31->block >= 0) && (((int32_t)nd_31->rep != R_NONE) && (((int32_t)nd_31->op != O_CONST) && (((int32_t)nd_31->op != O_CLOSURE) && (((int32_t)nd_31->op != O_HOMESLOT) && ((nd_31->flags & NF_DEAD) == 0)))));
+exit_is_value_19:;
+    r_is_value_19; })) {
                         goto exit_extend_11;
                     }
-                    nd_28 = opt_nodes + v_14;
-                    if (after < nd_28->lstart) {
-                        nd_28->lstart = after;
+                    nd_30 = opt_nodes + v_14;
+                    if (after < nd_30->lstart) {
+                        nd_30->lstart = after;
                     }
-                    if (after > nd_28->lend) {
-                        nd_28->lend = after;
+                    if (after > nd_30->lend) {
+                        nd_30->lend = after;
                     }
                 exit_extend_11:;
                     s = st->parent;
@@ -746,6 +797,7 @@ exit_is_value_17:;
 static void build_intervals(void)
 {
     int32_t i;
+    int32_t i_2;
     int32_t b;
     opt_block *bl;
     int32_t in;
@@ -764,66 +816,79 @@ static void build_intervals(void)
     opt_node *nd_4;
     int32_t n;
     opt_node *nd;
+    int32_t op;
     int32_t pos_3;
     bool r_is_value_3;
     opt_node *nd_7;
     opt_node *nd_6;
+    int32_t i_3;
+    int32_t n_2;
+    bool r_is_value_4;
+    opt_node *nd_8;
+    int32_t i_4;
+    int32_t i_5;
+    int32_t n_3;
+    bool r_is_value_5;
+    opt_node *nd_9;
     int32_t e;
     int64_t k;
     int32_t b_2;
     opt_block *p;
     int32_t pos_4;
-    bool r_is_value_4;
-    opt_node *nd_9;
-    opt_node *nd_8;
-    int64_t i_2;
-    int32_t v_3;
-    int32_t pos_5;
-    bool r_is_value_5;
+    bool r_is_value_6;
     opt_node *nd_11;
     opt_node *nd_10;
-    int32_t v_4;
-    int32_t pos_6;
-    bool r_is_value_6;
+    int64_t i_6;
+    int32_t v_3;
+    int32_t pos_5;
+    bool r_is_value_7;
     opt_node *nd_13;
     opt_node *nd_12;
-    int32_t v_5;
-    int32_t pos_7;
-    bool r_is_value_7;
+    int32_t v_4;
+    int32_t pos_6;
+    bool r_is_value_8;
     opt_node *nd_15;
     opt_node *nd_14;
-    int32_t v_6;
-    int32_t pos_8;
-    bool r_is_value_8;
+    int32_t v_5;
+    int32_t pos_7;
+    bool r_is_value_9;
     opt_node *nd_17;
     opt_node *nd_16;
-    int32_t j;
-    int32_t i_3;
-    int32_t v_7;
-    int32_t pos_9;
-    bool r_is_value_9;
+    int32_t v_6;
+    int32_t pos_8;
+    bool r_is_value_10;
     opt_node *nd_19;
     opt_node *nd_18;
+    int32_t j;
+    int32_t i_7;
+    int32_t v_7;
+    int32_t pos_9;
+    bool r_is_value_11;
+    opt_node *nd_21;
+    opt_node *nd_20;
     bool r_is_safepoint;
-    int32_t op;
+    int32_t op_2;
     int32_t after;
     int32_t s;
     opt_state *st;
     int32_t j_2;
-    int32_t i_4;
+    int32_t i_8;
     int32_t v_8;
-    bool r_is_value_10;
-    opt_node *nd_21;
-    opt_node *nd_20;
+    bool r_is_value_12;
+    opt_node *nd_23;
+    opt_node *nd_22;
     int64_t r_closure_of_state;
     int32_t a;
     int32_t c;
     int64_t v_9;
-    bool r_is_value_11;
-    opt_node *nd_23;
-    opt_node *nd_22;
-    for (i = 0; i <= ps_order_count - 1; i++) {
-        b = ps_order[i];
+    bool r_is_value_13;
+    opt_node *nd_25;
+    opt_node *nd_24;
+    for (i = 0; i <= opt_node_count - 1; i++) {
+        ra_hint[i] = -1;
+    }
+    for (i_2 = 0; i_2 <= ps_order_count - 1; i_2++) {
+        b = ps_order[i_2];
         bl = opt_blocks + b;
         in = ra_live_in + b * ra_live_words;
         out = ra_live_out + b * ra_live_words;
@@ -882,6 +947,7 @@ exit_is_value_2:;
         n = bl->first;
         while (n >= 0) {
             nd = opt_nodes + n;
+            op = (int32_t)nd->op;
             pos_3 = nd->pos;
             if (!({
     if (n < 0) {
@@ -902,7 +968,45 @@ exit_is_value_3:;
                 nd_6->lend = pos_3;
             }
         exit_extend_3:;
-            if ((int32_t)nd->op == O_PHI) {
+            if (op == O_PARAM) {
+                if (nd->aux == -1) {
+                    ra_hint[n] = 0;
+                }
+            }
+            if ((op == O_SEND) || (op == O_CALL)) {
+                ra_hint[n] = 0;
+                if ((nd->nargs > 0) && ({
+    i_3 = nd->args;
+    n_2 = opt_operands[i_3];
+    ({
+    if (n_2 < 0) {
+        r_is_value_4 = false;
+        goto exit_is_value_4;
+    }
+    nd_8 = opt_nodes + n_2;
+    r_is_value_4 = (nd_8->block >= 0) && (((int32_t)nd_8->rep != R_NONE) && (((int32_t)nd_8->op != O_CONST) && (((int32_t)nd_8->op != O_CLOSURE) && (((int32_t)nd_8->op != O_HOMESLOT) && ((nd_8->flags & NF_DEAD) == 0)))));
+exit_is_value_4:;
+    r_is_value_4; }) && ({
+    i_4 = nd->args;
+    ra_hint[opt_operands[i_4]] < 0; }); })) {
+                    i_5 = nd->args;
+                    ra_hint[opt_operands[i_5]] = 0;
+                }
+            }
+            if ((op == O_RETURN) && ({
+    n_3 = nd->a;
+    ({
+    if (n_3 < 0) {
+        r_is_value_5 = false;
+        goto exit_is_value_5;
+    }
+    nd_9 = opt_nodes + n_3;
+    r_is_value_5 = (nd_9->block >= 0) && (((int32_t)nd_9->rep != R_NONE) && (((int32_t)nd_9->op != O_CONST) && (((int32_t)nd_9->op != O_CLOSURE) && (((int32_t)nd_9->op != O_HOMESLOT) && ((nd_9->flags & NF_DEAD) == 0)))));
+exit_is_value_5:;
+    r_is_value_5; }) && (ra_hint[nd->a] < 0); })) {
+                ra_hint[nd->a] = 0;
+            }
+            if (op == O_PHI) {
                 e = bl->preds;
                 k = 0;
                 while (e >= 0) {
@@ -911,43 +1015,43 @@ exit_is_value_3:;
                     pos_4 = p->to - 1;
                     if (!({
     if (n < 0) {
-        r_is_value_4 = false;
-        goto exit_is_value_4;
+        r_is_value_6 = false;
+        goto exit_is_value_6;
     }
-    nd_9 = opt_nodes + n;
-    r_is_value_4 = (nd_9->block >= 0) && (((int32_t)nd_9->rep != R_NONE) && (((int32_t)nd_9->op != O_CONST) && (((int32_t)nd_9->op != O_CLOSURE) && (((int32_t)nd_9->op != O_HOMESLOT) && ((nd_9->flags & NF_DEAD) == 0)))));
-exit_is_value_4:;
-    r_is_value_4; })) {
+    nd_11 = opt_nodes + n;
+    r_is_value_6 = (nd_11->block >= 0) && (((int32_t)nd_11->rep != R_NONE) && (((int32_t)nd_11->op != O_CONST) && (((int32_t)nd_11->op != O_CLOSURE) && (((int32_t)nd_11->op != O_HOMESLOT) && ((nd_11->flags & NF_DEAD) == 0)))));
+exit_is_value_6:;
+    r_is_value_6; })) {
                         goto exit_extend_4;
                     }
-                    nd_8 = opt_nodes + n;
-                    if (pos_4 < nd_8->lstart) {
-                        nd_8->lstart = pos_4;
+                    nd_10 = opt_nodes + n;
+                    if (pos_4 < nd_10->lstart) {
+                        nd_10->lstart = pos_4;
                     }
-                    if (pos_4 > nd_8->lend) {
-                        nd_8->lend = pos_4;
+                    if (pos_4 > nd_10->lend) {
+                        nd_10->lend = pos_4;
                     }
                 exit_extend_4:;
-                    i_2 = nd->args + k;
-                    v_3 = opt_operands[i_2];
+                    i_6 = nd->args + k;
+                    v_3 = opt_operands[i_6];
                     pos_5 = p->to - 1;
                     if (!({
     if (v_3 < 0) {
-        r_is_value_5 = false;
-        goto exit_is_value_5;
+        r_is_value_7 = false;
+        goto exit_is_value_7;
     }
-    nd_11 = opt_nodes + v_3;
-    r_is_value_5 = (nd_11->block >= 0) && (((int32_t)nd_11->rep != R_NONE) && (((int32_t)nd_11->op != O_CONST) && (((int32_t)nd_11->op != O_CLOSURE) && (((int32_t)nd_11->op != O_HOMESLOT) && ((nd_11->flags & NF_DEAD) == 0)))));
-exit_is_value_5:;
-    r_is_value_5; })) {
+    nd_13 = opt_nodes + v_3;
+    r_is_value_7 = (nd_13->block >= 0) && (((int32_t)nd_13->rep != R_NONE) && (((int32_t)nd_13->op != O_CONST) && (((int32_t)nd_13->op != O_CLOSURE) && (((int32_t)nd_13->op != O_HOMESLOT) && ((nd_13->flags & NF_DEAD) == 0)))));
+exit_is_value_7:;
+    r_is_value_7; })) {
                         goto exit_extend_5;
                     }
-                    nd_10 = opt_nodes + v_3;
-                    if (pos_5 < nd_10->lstart) {
-                        nd_10->lstart = pos_5;
+                    nd_12 = opt_nodes + v_3;
+                    if (pos_5 < nd_12->lstart) {
+                        nd_12->lstart = pos_5;
                     }
-                    if (pos_5 > nd_10->lend) {
-                        nd_10->lend = pos_5;
+                    if (pos_5 > nd_12->lend) {
+                        nd_12->lend = pos_5;
                     }
                 exit_extend_5:;
                     k = k + 1;
@@ -959,21 +1063,21 @@ exit_is_value_5:;
                     pos_6 = nd->pos;
                     if (!({
     if (v_4 < 0) {
-        r_is_value_6 = false;
-        goto exit_is_value_6;
+        r_is_value_8 = false;
+        goto exit_is_value_8;
     }
-    nd_13 = opt_nodes + v_4;
-    r_is_value_6 = (nd_13->block >= 0) && (((int32_t)nd_13->rep != R_NONE) && (((int32_t)nd_13->op != O_CONST) && (((int32_t)nd_13->op != O_CLOSURE) && (((int32_t)nd_13->op != O_HOMESLOT) && ((nd_13->flags & NF_DEAD) == 0)))));
-exit_is_value_6:;
-    r_is_value_6; })) {
+    nd_15 = opt_nodes + v_4;
+    r_is_value_8 = (nd_15->block >= 0) && (((int32_t)nd_15->rep != R_NONE) && (((int32_t)nd_15->op != O_CONST) && (((int32_t)nd_15->op != O_CLOSURE) && (((int32_t)nd_15->op != O_HOMESLOT) && ((nd_15->flags & NF_DEAD) == 0)))));
+exit_is_value_8:;
+    r_is_value_8; })) {
                         goto exit_extend_6;
                     }
-                    nd_12 = opt_nodes + v_4;
-                    if (pos_6 < nd_12->lstart) {
-                        nd_12->lstart = pos_6;
+                    nd_14 = opt_nodes + v_4;
+                    if (pos_6 < nd_14->lstart) {
+                        nd_14->lstart = pos_6;
                     }
-                    if (pos_6 > nd_12->lend) {
-                        nd_12->lend = pos_6;
+                    if (pos_6 > nd_14->lend) {
+                        nd_14->lend = pos_6;
                     }
                 exit_extend_6:;
                 }
@@ -982,98 +1086,98 @@ exit_is_value_6:;
                     pos_7 = nd->pos;
                     if (!({
     if (v_5 < 0) {
-        r_is_value_7 = false;
-        goto exit_is_value_7;
+        r_is_value_9 = false;
+        goto exit_is_value_9;
     }
-    nd_15 = opt_nodes + v_5;
-    r_is_value_7 = (nd_15->block >= 0) && (((int32_t)nd_15->rep != R_NONE) && (((int32_t)nd_15->op != O_CONST) && (((int32_t)nd_15->op != O_CLOSURE) && (((int32_t)nd_15->op != O_HOMESLOT) && ((nd_15->flags & NF_DEAD) == 0)))));
-exit_is_value_7:;
-    r_is_value_7; })) {
+    nd_17 = opt_nodes + v_5;
+    r_is_value_9 = (nd_17->block >= 0) && (((int32_t)nd_17->rep != R_NONE) && (((int32_t)nd_17->op != O_CONST) && (((int32_t)nd_17->op != O_CLOSURE) && (((int32_t)nd_17->op != O_HOMESLOT) && ((nd_17->flags & NF_DEAD) == 0)))));
+exit_is_value_9:;
+    r_is_value_9; })) {
                         goto exit_extend_7;
                     }
-                    nd_14 = opt_nodes + v_5;
-                    if (pos_7 < nd_14->lstart) {
-                        nd_14->lstart = pos_7;
+                    nd_16 = opt_nodes + v_5;
+                    if (pos_7 < nd_16->lstart) {
+                        nd_16->lstart = pos_7;
                     }
-                    if (pos_7 > nd_14->lend) {
-                        nd_14->lend = pos_7;
+                    if (pos_7 > nd_16->lend) {
+                        nd_16->lend = pos_7;
                     }
                 exit_extend_7:;
                 }
-                if ((nd->c >= 0) && ((int32_t)nd->op != O_SEND)) {
+                if ((nd->c >= 0) && (op != O_SEND)) {
                     v_6 = nd->c;
                     pos_8 = nd->pos;
                     if (!({
     if (v_6 < 0) {
-        r_is_value_8 = false;
-        goto exit_is_value_8;
+        r_is_value_10 = false;
+        goto exit_is_value_10;
     }
-    nd_17 = opt_nodes + v_6;
-    r_is_value_8 = (nd_17->block >= 0) && (((int32_t)nd_17->rep != R_NONE) && (((int32_t)nd_17->op != O_CONST) && (((int32_t)nd_17->op != O_CLOSURE) && (((int32_t)nd_17->op != O_HOMESLOT) && ((nd_17->flags & NF_DEAD) == 0)))));
-exit_is_value_8:;
-    r_is_value_8; })) {
+    nd_19 = opt_nodes + v_6;
+    r_is_value_10 = (nd_19->block >= 0) && (((int32_t)nd_19->rep != R_NONE) && (((int32_t)nd_19->op != O_CONST) && (((int32_t)nd_19->op != O_CLOSURE) && (((int32_t)nd_19->op != O_HOMESLOT) && ((nd_19->flags & NF_DEAD) == 0)))));
+exit_is_value_10:;
+    r_is_value_10; })) {
                         goto exit_extend_8;
                     }
-                    nd_16 = opt_nodes + v_6;
-                    if (pos_8 < nd_16->lstart) {
-                        nd_16->lstart = pos_8;
+                    nd_18 = opt_nodes + v_6;
+                    if (pos_8 < nd_18->lstart) {
+                        nd_18->lstart = pos_8;
                     }
-                    if (pos_8 > nd_16->lend) {
-                        nd_16->lend = pos_8;
+                    if (pos_8 > nd_18->lend) {
+                        nd_18->lend = pos_8;
                     }
                 exit_extend_8:;
                 }
                 for (j = 0; j <= (int32_t)nd->nargs - 1; j++) {
-                    i_3 = nd->args + j;
-                    v_7 = opt_operands[i_3];
+                    i_7 = nd->args + j;
+                    v_7 = opt_operands[i_7];
                     pos_9 = nd->pos;
                     if (!({
     if (v_7 < 0) {
-        r_is_value_9 = false;
-        goto exit_is_value_9;
+        r_is_value_11 = false;
+        goto exit_is_value_11;
     }
-    nd_19 = opt_nodes + v_7;
-    r_is_value_9 = (nd_19->block >= 0) && (((int32_t)nd_19->rep != R_NONE) && (((int32_t)nd_19->op != O_CONST) && (((int32_t)nd_19->op != O_CLOSURE) && (((int32_t)nd_19->op != O_HOMESLOT) && ((nd_19->flags & NF_DEAD) == 0)))));
-exit_is_value_9:;
-    r_is_value_9; })) {
+    nd_21 = opt_nodes + v_7;
+    r_is_value_11 = (nd_21->block >= 0) && (((int32_t)nd_21->rep != R_NONE) && (((int32_t)nd_21->op != O_CONST) && (((int32_t)nd_21->op != O_CLOSURE) && (((int32_t)nd_21->op != O_HOMESLOT) && ((nd_21->flags & NF_DEAD) == 0)))));
+exit_is_value_11:;
+    r_is_value_11; })) {
                         goto exit_extend_9;
                     }
-                    nd_18 = opt_nodes + v_7;
-                    if (pos_9 < nd_18->lstart) {
-                        nd_18->lstart = pos_9;
+                    nd_20 = opt_nodes + v_7;
+                    if (pos_9 < nd_20->lstart) {
+                        nd_20->lstart = pos_9;
                     }
-                    if (pos_9 > nd_18->lend) {
-                        nd_18->lend = pos_9;
+                    if (pos_9 > nd_20->lend) {
+                        nd_20->lend = pos_9;
                     }
                 exit_extend_9:;
                 }
                 after = ({
-    op = (int32_t)(opt_nodes + n)->op;
-    r_is_safepoint = (op == O_SEND) || ((op == O_CALL) || ((op == O_CHECKINT) || (op == O_MKARRAY)));
+    op_2 = (int32_t)(opt_nodes + n)->op;
+    r_is_safepoint = (op_2 == O_SEND) || ((op_2 == O_CALL) || ((op_2 == O_CHECKINT) || (op_2 == O_MKARRAY)));
     r_is_safepoint; }) ? nd->pos + 1 : nd->pos;
                 s = nd->state;
                 while (s >= 0) {
                     st = opt_states + s;
                     for (j_2 = 0; j_2 <= st->depth; j_2++) {
-                        i_4 = st->vals + j_2;
-                        v_8 = opt_operands[i_4];
+                        i_8 = st->vals + j_2;
+                        v_8 = opt_operands[i_8];
                         if (!({
     if (v_8 < 0) {
-        r_is_value_10 = false;
-        goto exit_is_value_10;
+        r_is_value_12 = false;
+        goto exit_is_value_12;
     }
-    nd_21 = opt_nodes + v_8;
-    r_is_value_10 = (nd_21->block >= 0) && (((int32_t)nd_21->rep != R_NONE) && (((int32_t)nd_21->op != O_CONST) && (((int32_t)nd_21->op != O_CLOSURE) && (((int32_t)nd_21->op != O_HOMESLOT) && ((nd_21->flags & NF_DEAD) == 0)))));
-exit_is_value_10:;
-    r_is_value_10; })) {
+    nd_23 = opt_nodes + v_8;
+    r_is_value_12 = (nd_23->block >= 0) && (((int32_t)nd_23->rep != R_NONE) && (((int32_t)nd_23->op != O_CONST) && (((int32_t)nd_23->op != O_CLOSURE) && (((int32_t)nd_23->op != O_HOMESLOT) && ((nd_23->flags & NF_DEAD) == 0)))));
+exit_is_value_12:;
+    r_is_value_12; })) {
                             goto exit_extend_10;
                         }
-                        nd_20 = opt_nodes + v_8;
-                        if (after < nd_20->lstart) {
-                            nd_20->lstart = after;
+                        nd_22 = opt_nodes + v_8;
+                        if (after < nd_22->lstart) {
+                            nd_22->lstart = after;
                         }
-                        if (after > nd_20->lend) {
-                            nd_20->lend = after;
+                        if (after > nd_22->lend) {
+                            nd_22->lend = after;
                         }
                     exit_extend_10:;
                     }
@@ -1093,21 +1197,21 @@ exit_closure_of_state:;
     r_closure_of_state; });
                     if (!({
     if (v_9 < 0) {
-        r_is_value_11 = false;
-        goto exit_is_value_11;
+        r_is_value_13 = false;
+        goto exit_is_value_13;
     }
-    nd_23 = opt_nodes + v_9;
-    r_is_value_11 = (nd_23->block >= 0) && (((int32_t)nd_23->rep != R_NONE) && (((int32_t)nd_23->op != O_CONST) && (((int32_t)nd_23->op != O_CLOSURE) && (((int32_t)nd_23->op != O_HOMESLOT) && ((nd_23->flags & NF_DEAD) == 0)))));
-exit_is_value_11:;
-    r_is_value_11; })) {
+    nd_25 = opt_nodes + v_9;
+    r_is_value_13 = (nd_25->block >= 0) && (((int32_t)nd_25->rep != R_NONE) && (((int32_t)nd_25->op != O_CONST) && (((int32_t)nd_25->op != O_CLOSURE) && (((int32_t)nd_25->op != O_HOMESLOT) && ((nd_25->flags & NF_DEAD) == 0)))));
+exit_is_value_13:;
+    r_is_value_13; })) {
                         goto exit_extend_11;
                     }
-                    nd_22 = opt_nodes + v_9;
-                    if (after < nd_22->lstart) {
-                        nd_22->lstart = after;
+                    nd_24 = opt_nodes + v_9;
+                    if (after < nd_24->lstart) {
+                        nd_24->lstart = after;
                     }
-                    if (after > nd_22->lend) {
-                        nd_22->lend = after;
+                    if (after > nd_24->lend) {
+                        nd_24->lend = after;
                     }
                 exit_extend_11:;
                     s = st->parent;
@@ -1146,6 +1250,7 @@ static bool linear_scan(void)
     int lo;
     int hi;
     int64_t r;
+    int32_t h;
     int k;
     int64_t r_reg_at;
     int64_t r_reg_at_x64;
@@ -1239,9 +1344,15 @@ exit_reg_index_of:;
         lo = dbl ? 20 : 0;
         hi = dbl ? 35 : 19;
         r = -1;
-        for (k = lo; k <= hi; k++) {
-            if ((r < 0) && (ra_free_regs[k] == 1)) {
-                r = k;
+        h = (int32_t)ra_hint[v];
+        if ((h >= lo) && ((h <= hi) && (ra_free_regs[h] == 1))) {
+            r = h;
+        }
+        if (r < 0) {
+            for (k = lo; k <= hi; k++) {
+                if ((r < 0) && (ra_free_regs[k] == 1)) {
+                    r = k;
+                }
             }
         }
         if (r >= 0) {
@@ -1335,6 +1446,7 @@ static bool linear_scan(void)
     int lo;
     int hi;
     int64_t r;
+    int32_t h;
     int k;
     int64_t r_reg_at;
     int64_t victim;
@@ -1406,9 +1518,15 @@ exit_reg_index_of:;
         lo = dbl ? 20 : 0;
         hi = dbl ? 35 : 19;
         r = -1;
-        for (k = lo; k <= hi; k++) {
-            if ((r < 0) && (ra_free_regs[k] == 1)) {
-                r = k;
+        h = (int32_t)ra_hint[v];
+        if ((h >= lo) && ((h <= hi) && (ra_free_regs[h] == 1))) {
+            r = h;
+        }
+        if (r < 0) {
+            for (k = lo; k <= hi; k++) {
+                if ((r < 0) && (ra_free_regs[k] == 1)) {
+                    r = k;
+                }
             }
         }
         if (r >= 0) {
