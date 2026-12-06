@@ -1,6 +1,6 @@
 OptModule subclass: #OptRuntime
-	instanceVariableNames: 'ir builder passes regalloc codegen rtDeoptVals rtDeoptCount rtActMethod rtActClosure rtActRcv rtActPc rtActDepth rtActVals rtActCount rtOptYoung rtOptYoungCount rtOptYoungOverflow rtStatOptCompiled rtStatOptFailed rtStatOptBytecodes rtStatOptUs rtStatOptBytes rtStatDeopts rtStatOptOsr rtStatInvalidations rtAll rtAllCount rtSunkAct rtSunkStart rtSunkInfo rtSunkOrder rtSunkCount rtSunkUseVal rtSunkUseId rtSunkUseCount rtFloatVal rtFloatLoc rtFloatBits rtFloatCount rtWritten rtUnitStart rtUnitOsr rtUnitDepth rtUnits rtUnitCount rtVariantCount rtFailed rtTrace rtTraceSends rtStamp rtStatSends rtUnitFrame rtUnitSignature rtSigCtx rtSigCount host scheduler rtBgStarted rtBgTried rtBgOwned rtBgStale rtBgEmit rtBgPrepared rtBgStop rtBgState rtBgOk rtBgMethod rtBgLower rtBgStamp rtBgEntry rtBgParams rtBgValid rtBgKey rtBgSyncOnly rtBgTestKey rtBgTestOutcome rtBgTestMode rtBgTestHold rtStatBgQueued rtStatBgInstalled rtStatBgDiscarded'
-	classVariableNames: 'OPT_MAX_UNITS OPT_MAX_VARIANT_UNITS OPT_MAX_VARIANTS OPT_MAX_GENERATIONS OPT_MAX_DEOPTS OPT_MAX_DEOPT_ACTS OPT_MAX_DEOPT_VALS OPT_MAX_HEADERS OPT_MAX_YOUNG'
+	instanceVariableNames: 'ir builder passes regalloc codegen rtDeoptVals rtDeoptCount rtActMethod rtActClosure rtActRcv rtActPc rtActDepth rtActVals rtActCount rtOptYoung rtOptYoungCount rtOptYoungOverflow rtStatOptCompiled rtStatOptFailed rtStatOptBytecodes rtStatOptUs rtStatOptBytes rtStatDeopts rtStatOptOsr rtStatInvalidations rtAll rtAllCount rtSunkAct rtSunkStart rtSunkInfo rtSunkOrder rtSunkCount rtSunkUseVal rtSunkUseId rtSunkUseCount rtFloatVal rtFloatLoc rtFloatBits rtFloatCount rtWritten rtUnitStart rtUnitOsr rtUnitDepth rtUnits rtUnitCount rtVariantCount rtFailed rtTrace rtTraceSends rtStamp rtStatSends rtUnitFrame rtUnitSignature rtSigCtx rtSigCount host scheduler rtBgStarted rtBgTried rtBgOwned rtBgStale rtBgEmit rtBgPrepared rtBgStop rtBgState rtBgOk rtBgMethod rtBgLower rtBgStamp rtBgEntry rtBgParams rtBgValid rtBgKey rtBgSyncOnly rtBgTestKey rtBgTestOutcome rtBgTestMode rtBgTestHold rtStatBgQueued rtStatBgInstalled rtStatBgDiscarded rtBgStart rtBgOsr rtBgDepth rtBgPrev rtBgSignature'
+	classVariableNames: 'OPT_MAX_UNITS OPT_MAX_VARIANT_UNITS OPT_MAX_VARIANTS OPT_MAX_GENERATIONS OPT_MAX_DEOPTS OPT_MAX_DEOPT_ACTS OPT_MAX_DEOPT_VALS OPT_MAX_HEADERS OPT_MAX_YOUNG BG_MIN_NODES'
 	package: 'VM-Jit'!
 
 OptRuntime comment: 'The optimizing tier''s side of the runtime (docs/jit.md, Optimizing tier): when to optimize (tierUp:), compiling (OptBuilder, OptPasses, OptRegalloc, OptCodegen), sends from optimized code, deoptimization (a guard failed: the registers are in the JitState; after a send: everything is in slots), rebuilding an optimized frame''s activations as frames (deoptimization) or Contexts (materializeAll), resuming an optimized frame the interpreter returns into, the GC roots of optimized code (its method and oop pool).
@@ -26,9 +26,12 @@ declarations
 		(rtBgMethod oop) (rtBgLower 'JitMethod *') (rtBgStamp uint32_t)
 		(rtBgEntry int32_t) (rtBgParams int32_t) (rtBgValid int32_t) (rtBgKey uint64_t) (rtBgSyncOnly 'uint8_t[8192]')
 		(rtBgTestKey uint64_t) (rtBgTestOutcome int32_t) (rtBgTestMode bool) (rtBgTestHold bool)
-		(rtStatBgQueued uint64_t) (rtStatBgInstalled uint64_t) (rtStatBgDiscarded uint64_t))
+		(rtStatBgQueued uint64_t) (rtStatBgInstalled uint64_t) (rtStatBgDiscarded uint64_t)
+		(rtBgStart int32_t) (rtBgOsr int32_t) (rtBgDepth int32_t) (rtBgPrev 'JitMethod *') (rtBgSignature uint32_t))
 !
 initialize
+	"a unit whose IR has fewer nodes is cleaned up and allocated at once, on the VM's thread (OptRuntime>>bgRequest:start:osr:depth:lower:previous:)"
+	BG_MIN_NODES := 256.
 	OPT_MAX_DEOPT_VALS := 8192.
 	OPT_MAX_DEOPT_ACTS := 256.
 	OPT_MAX_YOUNG := 1024.
@@ -153,7 +156,8 @@ tierUp: f loop: loop
 	f code = (self cCoerce: h to: 'uint64_t') ifFalse: [^0].
 	s := f closure = memory nilOop ifTrue: [0] ifFalse: [(self intVal: (self loadRef: f closure at: BC_STARTPC)) asInt32].
 	(defer not and: [s = 0 and: [h opt = 0 and: [(self failed: m start: 0 osr: 0) not]]]) ifTrue: [
-		(loop = 0 and: [(runtime flag: runtime bgFlag) and: [self bgRequest: m lower: h]]) ifFalse: [
+		"(the targeted lifecycle test compiles a method whose loop ran out of the count here, as it does units)"
+		((runtime flag: runtime bgFlag) and: [(loop = 0 or: [rtBgTestMode not]) and: [self bgRequest: m start: 0 osr: 0 depth: 0 lower: h previous: self null]]) ifFalse: [
 			(self optimize: m lower: h) isNull ifTrue: [self noteFailed: m start: 0 osr: 0]]].
 	"a block whose loop ran out of the count is optimized too, as a method is: else, the count running out in its loops rather than at its entries, each of its activations would run its lower tier code up to the loop and enter the loop's unit there"
 	(defer not and: [s ~= 0 and: [loop ~= 0]]) ifTrue: [self optimizeBlock: m start: s lower: h].
@@ -170,9 +174,13 @@ tierUp: f loop: loop
 			(defer not and: [(o isNull or: [(runtime hasCode: o) and: [(self isAlive: o) not and: [o generation < OPT_MAX_GENERATIONS]]]) and: [(self failed: m start: s osr: k) not]]) ifTrue: [
 				"a loop's unit may inline closures this frame made"
 				k ~= 0 ifTrue: [rtUnitFrame := f].
-				o := self optimizeUnit: m start: s osr: k depth: f sp lower: h previous: o.
-				rtUnitFrame := self null.
-				o isNull ifTrue: [self noteFailed: m start: s osr: k]]].
+				((runtime flag: runtime bgFlag) and: [self bgRequest: m start: s osr: k depth: f sp lower: h previous: o])
+					ifTrue: ["queued, or a small unit compiled already"
+						o := self unitOf: m start: s osr: k]
+					ifFalse: [
+						o := self optimizeUnit: m start: s osr: k depth: f sp lower: h previous: o.
+						o isNull ifTrue: [self noteFailed: m start: s osr: k]].
+				rtUnitFrame := self null]].
 	rtUnitSignature := 0.
 	(o isNull or: [(self isAlive: o) not]) ifTrue: [^0].
 	k ~= 0 ifTrue: [rtStatOptOsr := rtStatOptOsr + 1].
@@ -187,6 +195,7 @@ optimizeBlock: m start: s lower: h
 	| o |
 	o := self unitOf: m start: s osr: 0.
 	((o isNull or: [(runtime hasCode: o) and: [(self isAlive: o) not and: [o generation < OPT_MAX_GENERATIONS]]]) and: [(self failed: m start: s osr: 0) not]) ifFalse: [^self].
+	((runtime flag: runtime bgFlag) and: [self bgRequest: m start: s osr: 0 depth: 0 lower: h previous: o]) ifTrue: [^self].
 	o := self optimizeUnit: m start: s osr: 0 depth: 0 lower: h previous: o.
 	o isNull ifTrue: [self noteFailed: m start: s osr: 0]
 !
@@ -1382,41 +1391,67 @@ bgRun: unused
 		host jitWorkerWake].
 	^self null
 !
-bgRequest: m lower: h
-	"True if handled here; false if the caller should compile synchronously."
+bgRequest: m start: s osr: t depth: d lower: h previous: p
+	"Compile m's unit s/t (as optimizeUnit:start:osr:depth:lower:previous:; s and t 0: m itself, linked to h as optimize:lower: does) in the background: true if handled here (queued, compiled now because its IR is small, or failed); false if the caller should compile synchronously."
 	<function>
-	| ok key count |
+	| ok key count unit small allocated |
 	(runtime flushPending or: [runtime notes]) ifTrue: [^false].
-	"Use the baseline's bytecode count, not a scan or VM-side IR build, to skip cheap methods. The targeted lifecycle test may force a job."
-	(h bytecodes < 48 and: [rtBgTestMode not and: [rtBgTestKey = 0]]) ifTrue: [^false].
+	unit := s ~= 0 or: [t ~= 0].
+	(unit and: [self unitsFull]) ifTrue: [^false].
 	self bgStart ifFalse: [^false].
-	key := self failedKey: m start: 0 osr: 0.
-	rtBgTestMode ifTrue: [key ~= rtBgTestKey ifTrue: [^true]].
+	key := self failedKey: m start: s osr: t.
+	"the targeted lifecycle test: other methods are not optimized, other units are compiled synchronously"
+	rtBgTestMode ifTrue: [key ~= rtBgTestKey ifTrue: [^unit not]].
 	(self bgSyncOnly: key) ifTrue: [^false].
 	count := self initialCount: m.
 	rtBgOwned ifTrue: [
 		runtime counterFor: m put: (count min: 64).
 		^true].
 	scheduler pauseCharging.
-	builder frame: self null.
-	builder foreign: false.
-	ok := builder build: m start: 0 osr: -1 depth: 0 resident: false.
-	(ok and: [ir hasBoundForeignCall not]) ifTrue: [ir snapshotPassInputsUnbox: true].
+	builder frame: rtUnitFrame.
+	builder foreign: rtUnitSignature ~= 0.
+	rtUnitStart := s.
+	rtUnitOsr := t.
+	rtUnitDepth := d.
+	ok := builder build: m start: s osr: (t bitAnd: 16rFFFF) - 1 depth: d resident: (t bitAnd: 16r10000) ~= 0.
+	rtUnitStart := 0.
+	rtUnitOsr := 0.
+	"A small IR is cleaned up and allocated here at once, as is one with a bound foreign call (live inputs): the targeted lifecycle test may force a job."
+	small := ok and: [ir hasBoundForeignCall not and: [ir nodeCount < BG_MIN_NODES and: [rtBgTestMode not and: [rtBgTestKey = 0]]]].
+	"a small one: the worker's part here and now, with live inputs (else compiled again synchronously: twins on doubles may need it)"
+	small ifTrue: [allocated := self allocateBuiltIRTrace: false].
+	(ok and: [small not and: [ir hasBoundForeignCall not]]) ifTrue: [ir snapshotPassInputsUnbox: true].
 	scheduler resumeCharging.
 	ok ifFalse: [
 		"Cleanup did not run: there is no unboxing failure to retry."
 		rtStatOptFailed := rtStatOptFailed + 1.
-		self noteFailed: m start: 0 osr: 0.
+		self noteFailed: m start: s osr: t.
+		^true].
+	small ifTrue: [
+		allocated ifFalse: [^false].
+		rtBgEmit := true.
+		ok := unit
+			ifTrue: [(self optimizeUnit: m start: s osr: t depth: d lower: h previous: p) notNull]
+			ifFalse: [(self optimize: m lower: h) notNull].
+		rtBgEmit := false.
+		ok ifFalse: [self noteFailed: m start: s osr: t].
 		^true].
 	ir hasBoundForeignCall ifTrue: [
 		"Finish this build with live inputs on the VM thread."
 		rtBgPrepared := true.
-		ok := (self optimize: m lower: h) notNull.
+		ok := unit
+			ifTrue: [(self optimizeUnit: m start: s osr: t depth: d lower: h previous: p) notNull]
+			ifFalse: [(self optimize: m lower: h) notNull].
 		rtBgPrepared := false.
-		ok ifFalse: [self noteFailed: m start: 0 osr: 0].
+		ok ifFalse: [self noteFailed: m start: s osr: t].
 		^true].
 	rtBgMethod := m.
 	rtBgLower := h.
+	rtBgStart := s.
+	rtBgOsr := t.
+	rtBgDepth := d.
+	rtBgPrev := p.
+	rtBgSignature := rtUnitSignature.
 	rtBgStamp := rtStamp.
 	rtBgKey := key.
 	rtBgEntry := builder entryBlock.
@@ -1499,17 +1534,26 @@ bgPoll
 bgComplete
 	"Only after the mutex has handed back the slot. Check staleness before touching any oop or header."
 	<function>
-	| m h o |
+	| m h o unit |
 	(rtBgStale or: [runtime flushPending or: [rtBgOk not]]) ifTrue: [^self bgDiscard].
 	m := rtBgMethod.
 	h := runtime lookup: m.
-	(h ~= rtBgLower or: [(runtime hasCode: h) not or: [h opt ~= 0]]) ifTrue: [^self bgDiscard].
+	unit := rtBgStart ~= 0 or: [rtBgOsr ~= 0].
+	(h ~= rtBgLower or: [(runtime hasCode: h) not]) ifTrue: [^self bgDiscard].
+	"the unit is still to be compiled: no other code took its place"
+	unit
+		ifTrue: [(self unitsFull or: [(self unitOf: m start: rtBgStart osr: rtBgOsr) ~= rtBgPrev]) ifTrue: [^self bgDiscard]]
+		ifFalse: [h opt ~= 0 ifTrue: [^self bgDiscard]].
 	rtAllCount >= OPT_MAX_HEADERS ifTrue: [
 		runtime requestFlush.
 		^self bgDiscard].
 	self bgReset.
 	rtBgEmit := true.
-	o := self optimize: m lower: h.
+	rtUnitSignature := rtBgSignature.
+	o := unit
+		ifTrue: [self optimizeUnit: m start: rtBgStart osr: rtBgOsr depth: rtBgDepth lower: h previous: rtBgPrev]
+		ifFalse: [self optimize: m lower: h].
+	rtUnitSignature := 0.
 	rtBgEmit := false.
 	o isNull
 		ifTrue: [self bgNoteDiscard]

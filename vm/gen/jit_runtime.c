@@ -2196,7 +2196,6 @@ void jit_runtime_kill(jit_method *h)
 {
     int32_t i;
     frame *f;
-    bg_invalidate();
     begin_writing();
     h->method = nil_oop;
     h->flags = h->flags | JM_DEAD;

@@ -130,6 +130,7 @@ typedef x_error_handler (*x_set_error_handler)(x_error_handler);
 #define BF_LIVE 8
 #define BF_LOOP 2
 #define BF_SEALED 1
+#define BG_MIN_NODES 256
 #define BL_BLOCK_CACHE 1024
 #define BL_BLOCK_WORDS 4096
 #define BL_MAX_BLOCKS 1024

@@ -10,7 +10,8 @@ mode
 	^'opt'
 !
 setUp
-	saved := Smalltalk vm jitParameters: {self mode. 'eager'. 0. 5}
+	"compiled on the VM's thread: these tests look at the code right after the tier-up that makes it (tests/vm/jit_worker_test.sh tests the optimizer worker)"
+	saved := Smalltalk vm jitParameters: {self mode. 'eager,-bg'. 0. 5}
 !
 tearDown
 	Smalltalk vm jitParameters: #(nil '-eager' nil nil).

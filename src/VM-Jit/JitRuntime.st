@@ -921,10 +921,9 @@ addressFor: f
 	^h codeStart + off asUInt64
 !
 kill: h
-	"h's code must not run again: frames using it go back to the interpreter for good."
+	"h's code must not run again: frames using it go back to the interpreter for good. (A background job is not made stale here: a deoptimization's invalidation leaves what it was built on alone; method, class and become changes reach OptRuntime>>invalidateSelector: or invalidateAll.)"
 	<function>
 	| f |
-	optimizer bgInvalidate.
 	cache beginWriting.
 	h method: memory nilOop.
 	h flags: (h flags bitOr: JM_DEAD).
