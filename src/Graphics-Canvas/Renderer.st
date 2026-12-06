@@ -1,5 +1,5 @@
 Object subclass: #Renderer
-	instanceVariableNames: 'device pipeline nearestSampler linearSampler vertexBuffer bufferOffset commandBuffer white uniforms sourceGeneration pipelineVersion texturesBuffer clearArray'
+	instanceVariableNames: 'device pipeline nearestSampler linearSampler vertexBuffer bufferOffset commandBuffer white uniforms sourceGeneration pipelineVersion texturesBuffer clearArray lock'
 	classVariableNames: 'Default SourceGeneration ShaderErrorHandler'
 	package: 'Graphics-Canvas'!
 
@@ -23,7 +23,8 @@ setDevice: aDevice
 	white fill: Color white.
 	uniforms := ByteArray new: 16.
 	texturesBuffer := Array new: 32.
-	clearArray := Array new: 4
+	clearArray := Array new: 4.
+	lock := Mutex new
 ! !
 
 !Renderer methodsFor: 'accessing'!
@@ -71,7 +72,13 @@ render: aDisplayList on: aSurface clear: aColorOrNil
 	cmd submitWithFence wait
 !
 render: aDisplayList into: aTexture clear: aColorOrNil commandBuffer: aCommandBuffer
-	"Encode a render pass drawing aDisplayList into aTexture (a GPUTexture of format rgba8). aColorOrNil clears first; nil keeps the contents."
+	"Encode a render pass drawing aDisplayList into aTexture (a GPUTexture of format rgba8). aColorOrNil clears first; nil keeps the contents. One Process at a time: the uniforms, the vertex buffer's ring, the command buffer and the reused texturesBuffer and clearArray are shared, and the Compositor (priority 70) may wake in the middle of another Process's encoding (a Surface's render:clear:) and leave its own width and height in the uniforms that Process pushes next."
+	^self lock critical: [self encode: aDisplayList into: aTexture clear: aColorOrNil commandBuffer: aCommandBuffer]
+!
+lock
+	^lock ifNil: [lock := Mutex new]
+!
+encode: aDisplayList into: aTexture clear: aColorOrNil commandBuffer: aCommandBuffer
 	| byteCount offset batches batchCount pass w h tx ty clear a |
 	sourceGeneration = SourceGeneration ifFalse: [self updatePipeline].
 	aCommandBuffer == commandBuffer ifFalse: [
