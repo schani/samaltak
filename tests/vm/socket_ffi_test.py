@@ -23,13 +23,14 @@ def peer(listener, cert, key, resume):
     with raw:
         raw.settimeout(15)
         with context.wrap_socket(raw, server_side=True) as conn:
-            # Don't drain until the client has observed WANT_WRITE and moved its buffer.
+            # Don't drain until the client has observed WANT_WRITE and moved its buffer; it writes how many
+            # bytes it sends in all (rounds of 4 MB until one pends), ending in a newline.
             deadline = time.monotonic() + 15
-            while not resume.exists():
+            while not (text := resume.read_text() if resume.exists() else "").endswith("\n"):
                 if time.monotonic() >= deadline:
                     raise TimeoutError("VM did not observe pending TLS send")
                 time.sleep(0.005)
-            remaining = 4 * 1024 * 1024
+            remaining = int(text)
             while remaining:
                 data = conn.recv(min(65536, remaining))
                 if not data or data != b"A" * len(data):

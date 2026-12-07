@@ -118,7 +118,7 @@ lookup
 
 !SocketFFISmoke class methodsFor: 'TLS'!
 tls
-	| plain hostPort sem index dst h tls payload sent start pending partial n rejected mark send mixed |
+	| plain hostPort sem index dst h tls payload sent start pending partial n rejected mark send mixed round |
 	hostPort := (Smalltalk vm getenv: 'SAMALTAK_SOCKET_TEST_PORT') asInteger.
 	mark := Smalltalk vm getenv: 'SAMALTAK_SOCKET_TEST_RESUME'.
 	plain := RemoteSocket connectTo: '127.0.0.1' port: hostPort.
@@ -139,39 +139,43 @@ tls
 		payload := ByteArray new: 4 * 1024 * 1024 + 2.
 		payload atAllPut: 65.
 		payload at: 1 put: 88; at: payload size put: 88.
-		start := 2.
 		pending := false.
 		partial := false.
 		mixed := false.
 		send := FFI bind: #(call 'platform' 'platform_tls_send' (i64 bytesWithLength) i64).
-		[start < payload size] whileTrue: [
-			sent := (pending and: [mixed not])
-				ifTrue: [
-					| status |
-					mixed := true.
-					status := send tryInvoke2: h with: {payload. start. payload size - start}.
-					self check: status ~~ false because: 'typed TLS retry not admitted'.
-					"Raw typed status -1 means pending; the public facade presents it as nil."
-					status = -1 ifTrue: [nil] ifFalse: [status]]
-				ifFalse: [tls primSend: h from: payload start: start count: payload size - start].
-			sent isNil
-				ifTrue: [
-					pending ifFalse: [
-						pending := true.
-						payload at: start put: 90.
-						rejected := tls primSend: h from: payload start: start count: payload size - start.
-						self check: rejected = -1 because: 'changed TLS retry was not rejected'.
-						payload at: start put: 65.
-						Smalltalk vm garbageCollect.
-						"Same bytes, different image object after GC, same in-flight native write."
-						payload := payload copy.
-						File writeText: 'resume' to: mark].
-					sem waitTimeoutMSecs: 10]
-				ifFalse: [
-					self check: sent > 0 because: tls lastError.
-					partial := partial or: [sent < (payload size - start)].
-					start := start + sent]].
-		self check: (pending and: [partial]) because: 'TLS fixture did not exercise partial write and WANT retry'.
+		"The peer does not read until told to, but the kernel's socket buffers (sized by loopback auto-tuning) may take a round of 4 MB: send rounds until a send pends, at most 16, and tell the peer how many bytes to expect."
+		round := 0.
+		[round := round + 1.
+		 start := 2.
+		 [start < payload size] whileTrue: [
+				sent := (pending and: [mixed not])
+					ifTrue: [
+						| status |
+						mixed := true.
+						status := send tryInvoke2: h with: {payload. start. payload size - start}.
+						self check: status ~~ false because: 'typed TLS retry not admitted'.
+						"Raw typed status -1 means pending; the public facade presents it as nil."
+						status = -1 ifTrue: [nil] ifFalse: [status]]
+					ifFalse: [tls primSend: h from: payload start: start count: payload size - start].
+				sent isNil
+					ifTrue: [
+						pending ifFalse: [
+							pending := true.
+							payload at: start put: 90.
+							rejected := tls primSend: h from: payload start: start count: payload size - start.
+							self check: rejected = -1 because: 'changed TLS retry was not rejected'.
+							payload at: start put: 65.
+							Smalltalk vm garbageCollect.
+							"Same bytes, different image object after GC, same in-flight native write."
+							payload := payload copy.
+							File writeText: (round * (payload size - 2)) printString, (String with: Character lf) to: mark].
+						sem waitTimeoutMSecs: 10]
+					ifFalse: [
+						self check: sent > 0 because: tls lastError.
+						partial := partial or: [sent < (payload size - start)].
+						start := start + sent]].
+		 pending not and: [round < 16]] whileTrue.
+		self check: (pending and: [partial]) because: 'TLS fixture did not exercise partial write and WANT retry in ', round printString, ' rounds of 4 MB'.
 		n := self await: [tls primRecv: h into: dst start: 2 count: 1] on: sem.
 		self check: (n = 1 and: [dst = #[9 75 9]]) because: 'bad TLS reply or out-of-slice mutation'.
 		self check: (self await: [tls primRecv: h into: dst start: 2 count: 1] on: sem) = 0 because: 'TLS EOF'.

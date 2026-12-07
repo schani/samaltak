@@ -1,14 +1,15 @@
 Object subclass: #GlyphAtlasPageTestTexture
-	instanceVariableNames: 'height uploads'
+	instanceVariableNames: 'height uploads bytes'
 	classVariableNames: ''
 	package: 'Tests-Graphics'!
 
-GlyphAtlasPageTestTexture comment: 'The device and the texture of a GlyphAtlasPage under test: I keep the rows of each upload ({top. bottom}; the whole page is {0. height}).'!
+GlyphAtlasPageTestTexture comment: 'The device and the texture of a GlyphAtlasPage under test: I keep the rows of each upload ({top. bottom}; the whole page is {0. height}) and how many bytes it took.'!
 
 !GlyphAtlasPageTestTexture methodsFor: 'device'!
 textureWidth: w height: h format: aSymbol usage: anArray
 	height := h.
 	uploads := OrderedCollection new.
+	bytes := OrderedCollection new.
 	^self
 ! !
 
@@ -19,14 +20,19 @@ device
 generation
 	^1
 !
-upload: bytes
-	uploads add: {0. height}
+upload: aByteArray
+	uploads add: {0. height}.
+	bytes add: aByteArray size
 !
-upload: bytes x: x y: y width: w height: h bytesPerRow: anInteger
-	uploads add: {y. y + h}
+upload: aByteArray x: x y: y width: w height: h bytesPerRow: anInteger
+	uploads add: {y. y + h}.
+	bytes add: aByteArray size
 !
 uploads
 	^uploads
+!
+bytes
+	^bytes
 ! !
 
 TestCase subclass: #GlyphAtlasPageTest
@@ -34,7 +40,7 @@ TestCase subclass: #GlyphAtlasPageTest
 	classVariableNames: ''
 	package: 'Tests-Graphics'!
 
-GlyphAtlasPageTest comment: 'I check what a GlyphAtlasPage uploads (no GPU needed): the whole page first, then the rows stored since; and that Processes storing and uploading at once lose no rows: a store an upload falls into, two uploads at once.'!
+GlyphAtlasPageTest comment: 'I check what a GlyphAtlasPage uploads (no GPU needed): the whole page first, then the glyphs stored since (one rectangle per shelf, not the rows between them); and that Processes storing and uploading at once lose no rows: a store an upload falls into, two uploads at once.'!
 
 !GlyphAtlasPageTest methodsFor: 'running'!
 setUp
@@ -60,7 +66,7 @@ stop: aProcess before: aSelector
 ! !
 
 !GlyphAtlasPageTest methodsFor: 'tests'!
-testUploadsTheWholePageThenTheRowsStored
+testUploadsTheWholePageThenTheGlyphsStored
 	| top |
 	self storeWidth: 2 height: 2.
 	page textureOn: texture.
@@ -68,9 +74,24 @@ testUploadsTheWholePageThenTheRowsStored
 	page textureOn: texture.
 	self assert: texture uploads size equals: 1.
 	self storeWidth: 2 height: 2.
+	self storeWidth: 3 height: 2.
 	top := self storeWidth: 2 height: 8.
 	page textureOn: texture.
-	self assert: texture uploads last equals: {0. top + 8}
+	self assert: (texture uploads allButFirst: 1) asArray equals: {{0. 2}. {top. top + 8}}.
+	"The two glyphs on the first shelf, side by side, and the one on the second: their pixels, not whole rows."
+	self assert: (texture bytes allButFirst: 1) asArray equals: #(12 16)
+!
+testGlyphsFarApartUploadTheirRectangles
+	"Glyphs stored on shelves far apart upload a rectangle each, not the rows between them."
+	| top |
+	self storeWidth: 2 height: 2.
+	1 to: 4 do: [:i | self storeWidth: 2 height: i * 3].
+	page textureOn: texture.
+	self storeWidth: 2 height: 2.
+	top := self storeWidth: 2 height: 18.
+	page textureOn: texture.
+	self assert: (texture uploads allButFirst: 1) asArray equals: {{0. 2}. {top. top + 18}}.
+	self assert: (texture bytes allButFirst: 1) asArray equals: #(4 36)
 !
 testAStoreAnUploadFallsIntoStaysDirty
 	"A window's Process stores a glyph on a new shelf, rows of an earlier one still dirty; a compositor uploads while the store notes its rows: they are uploaded the next time."
@@ -80,7 +101,7 @@ testAStoreAnUploadFallsIntoStaysDirty
 	self storeWidth: 2 height: 2.
 	writer := [top := self storeWidth: 2 height: 8] newProcess.
 	self track: writer.
-	self stop: writer before: #min:.
+	self stop: writer before: #copyWith:.
 	page textureOn: texture.
 	writer resume.
 	self assert: (self waitFor: [writer isTerminated]) description: 'the store did not finish'.
@@ -96,7 +117,7 @@ testTwoUploadsAtOnce
 	top := self storeWidth: 2 height: 8.
 	uploader := [[page textureOn: texture] on: Error do: [:e | failure := e messageText]] newProcess.
 	self track: uploader.
-	self stop: uploader before: #copyFrom:to:.
+	self stop: uploader before: #upload:to:.
 	page textureOn: texture.
 	uploader resume.
 	self assert: (self waitFor: [uploader isTerminated]) description: 'the upload did not finish'.

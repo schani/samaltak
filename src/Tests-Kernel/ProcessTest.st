@@ -321,20 +321,23 @@ testHighestReadyRunsFirst
 	self assert: order asArray = #(47 31 23 12)
 !
 testCpuTimeAddsUp
-	"While two processes switch 100,000 times, the Processes are charged the VM thread's CPU time, but for the JIT's compiling: all of them, as others run meanwhile (the timer Process sampling for the profiler, finalization). The thread clock is read inside the Processes' readings, the JIT's time inside the thread clock's."
-	| a b c0 t0 j0 j1 t1 c t |
-	a := Semaphore new.
-	b := Semaphore new.
-	self partner: 50000 waitOn: a signal: b spin: 0.
-	c0 := self cpuTimes.
-	t0 := Smalltalk vm threadCpuMicroseconds.
-	j0 := Smalltalk vm statistics jitCompileMicroseconds.
-	50000 timesRepeat: [a signal. b wait].
-	j1 := Smalltalk vm statistics jitCompileMicroseconds.
-	t1 := Smalltalk vm threadCpuMicroseconds.
-	c := self cpuMicrosecondsSince: c0.
-	t := t1 - t0 - (j1 - j0).
-	self assert: (c - t) abs <= 2000
+	"While two processes switch 100,000 times, the Processes are charged the VM thread's CPU time, but for the JIT's compiling: all of them, as others run meanwhile (the timer Process sampling for the profiler, finalization). The thread clock is read inside the Processes' readings, the JIT's time inside the thread clock's. A compile that the full code cache cuts short (with a small --jit-cache) is not charged, but not counted as the JIT's time either: a run in which the cache was flushed is measured again (at most five runs)."
+	| a b c0 t0 s0 s1 t1 c t runs |
+	runs := 0.
+	[a := Semaphore new.
+	 b := Semaphore new.
+	 self partner: 50000 waitOn: a signal: b spin: 0.
+	 c0 := self cpuTimes.
+	 t0 := Smalltalk vm threadCpuMicroseconds.
+	 s0 := Smalltalk vm statistics.
+	 50000 timesRepeat: [a signal. b wait].
+	 s1 := Smalltalk vm statistics.
+	 t1 := Smalltalk vm threadCpuMicroseconds.
+	 c := self cpuMicrosecondsSince: c0.
+	 t := t1 - t0 - (s1 jitCompileMicroseconds - s0 jitCompileMicroseconds).
+	 runs := runs + 1.
+	 s1 jitCacheFlushes ~= s0 jitCacheFlushes and: [runs < 5]] whileTrue.
+	self assert: (c - t) abs <= 2000 description: ['charged ', c printString, ' µs, the thread ran ', t printString, ' µs (not compiling) in run ', runs printString]
 !
 testSlicesRotateCpuBoundPeers
 	"Two CPU-bound Processes of one priority take turns every time slice (this process waits at a higher priority meanwhile): about 30 turns in 30 slices, a slice apart (a timer tick more where the timer ticks coarsely: UEFI's firmware, every 10 ms)."
@@ -358,7 +361,7 @@ testSlicesRotateCpuBoundPeers
 	self assert: (gaps at: gaps size + 1 // 2) <= (slice + 10000) description: ['the median turn lasts ', (gaps at: gaps size + 1 // 2) printString, ' µs']
 !
 testReadyProcessWaitsAtMostTwoSlices
-	"A Process made ready at the priority of the running CPU-bound one (this one, spinning) waits at most about two time slices: when contention broke since the slice was armed (another Process ran at the slice's end and waited again), the slice is not cut short but a fresh one follows it (Scheduler>>sliceCheck). Allowed: two slices and two coarse timer ticks (UEFI's firmware ticks every 10 ms)."
+	"A Process made ready at the priority of the running CPU-bound one (this one, spinning) waits at most about two time slices: when contention broke since the slice was armed (another Process ran at the slice's end and waited again), the slice is not cut short but a fresh one follows it (Scheduler>>sliceCheck). Allowed: two slices and two coarse timer ticks (UEFI's firmware ticks every 10 ms), and a millisecond each for the clock reads (on UEFI the wait can be exactly two slices and two ticks)."
 	| slice pri s bRan before b worst cRan ready t0 |
 	slice := self sliceMicroseconds.
 	pri := Processor activePriority.
@@ -379,7 +382,7 @@ testReadyProcessWaitsAtMostTwoSlices
 		self deny: cRan isNil description: 'the Process made ready did not run'.
 		worst := worst max: cRan - ready].
 	b terminate.
-	self assert: worst <= ((2 * slice) + 20000) description: ['waited ', worst printString, ' µs, a slice is ', slice printString]
+	self assert: worst <= ((2 * slice) + 22000) description: ['waited ', worst printString, ' µs, a slice is ', slice printString]
 !
 testShortSlicesAreCharged
 	"Both sides of a fast ping-pong are charged, the one that works three times as much more."
