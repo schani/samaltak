@@ -13,7 +13,7 @@ AgentCollector comment: 'I collect the agents'' rate limits where omarchy-agent-
 !AgentCollector class methodsFor: 'collecting'!
 usages
 	"The AgentUsages of the agents I can reach now."
-	^(Array with: self codex with: self claude with: self antigravity) reject: [:each | each isNil]
+	^self usagesDo: [:usage |]
 !
 codex
 	"Codex's limits through the image's sign-in, else the codex CLI; nil if neither answers."
@@ -24,6 +24,16 @@ claude
 	"Claude Code's limits through the claude CLI's sign-in; nil without one."
 	^[self claudeFromCLI ifNotNil: [:record | AgentUsage fromRecord: record]]
 		on: Error do: [:e | e return: nil]
+!
+usagesDo: aBlock
+	"Report each available usage as it arrives, then answer all available usages."
+	| usages |
+	usages := OrderedCollection new.
+	#(codex claude antigravity) do: [:provider |
+		(self perform: provider) ifNotNil: [:usage |
+			usages add: usage.
+			aBlock value: usage]].
+	^usages asArray
 ! !
 
 !AgentCollector class methodsFor: 'codex'!

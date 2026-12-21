@@ -77,7 +77,12 @@ started
 	self collectsItself ifTrue: [
 		collected := #().
 		collectNow := Semaphore new.
-		collector := [[collected := AgentCollector usages. wakeup signal. collectNow waitTimeoutMSecs: 300000] repeat] newProcess.
+		collector := [[
+			collected := AgentCollector usagesDo: [:usage |
+				collected := (collected reject: [:previous | previous id = usage id]), {usage}.
+				wakeup signal].
+			wakeup signal.
+			collectNow waitTimeoutMSecs: 300000] repeat] newProcess.
 		collector priority: Processor userBackgroundPriority; name: 'Agents collector'.
 		collector resume]
 !
