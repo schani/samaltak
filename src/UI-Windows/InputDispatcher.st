@@ -270,6 +270,7 @@ pointerMoved: anEvent
 	p := anEvent globalPosition.
 	lastMove := Animation now.
 	tooltipAsked := false.
+	world compositor ifNotNil: [:c | c wake].
 	world tooltip isNil ifFalse: [world hideTooltip].
 	gesture isNil ifFalse: [^self continueGesture: p].
 	captureWindow notNil ifTrue: [
@@ -381,6 +382,9 @@ checkTooltipAt: ms
 	w isNil ifTrue: [w := world windowAt: pointer].
 	(w notNil and: [(w zoneAt: pointer) == #content]) ifTrue: [
 		w requestTooltipAt: pointer - w contentOrigin]
+!
+tooltipPending
+	^tooltipAsked not
 ! !
 
 !InputDispatcher methodsFor: 'keyboard'!

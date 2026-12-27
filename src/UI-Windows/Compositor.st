@@ -227,10 +227,15 @@ vsyncIndex
 	^vsyncIndex
 !
 sleep
+	| dispatcher |
+	wake consumeAllSignals.
 	sleeping := true.
 	self class armVsync.
-	wake consumeAllSignals.
-	world needsFrame ifFalse: [wake waitTimeoutMSecs: 500].
+	world needsFrame ifFalse: [
+		dispatcher := world dispatcher.
+		(world remoteRole == #app and: [dispatcher isNil or: [dispatcher tooltipPending not]])
+			ifTrue: [wake wait]
+			ifFalse: [wake waitTimeoutMSecs: 500]].
 	sleeping := false.
 	wake consumeAllSignals.
 	self armVsync.
